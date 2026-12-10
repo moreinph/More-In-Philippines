@@ -159,7 +159,8 @@ ul.ready li::marker { color: var(--accent); }
 .records { width: 100%; border-collapse: collapse; font-size: .9375rem; }
 .records th { text-align: left; font-weight: 600; color: var(--ink-2); font-size: .8125rem; padding: 0 12px 8px 0; border-bottom: 1px solid var(--line); }
 .records td { padding: 14px 12px 14px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
-.records code { font: .9375rem var(--mono); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.records code { font: .9375rem var(--mono); overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+.records [data-ip], .records .btn { white-space: nowrap; }
 .records td:last-child { padding-right: 0; text-align: right; }
 @media (max-width: 560px) {
   .records thead { display: none; }
@@ -663,8 +664,10 @@ function show(id) {
 function fill() {
   const domain = RULES.DOMAIN(state.answers.DOMAIN)[0];
   const ip = RULES.PUBLIC_IP(state.answers.PUBLIC_IP)[0];
-  $$("[data-domain]").forEach(e => e.textContent = domain);
-  $$("[data-turn]").forEach(e => e.textContent = "turn." + domain);
+  // A long name wraps after a dot, never mid-word; <wbr> adds no text, so Copy still copies it whole.
+  const dotted = name => text(name).replace(/\./g, ".<wbr>");
+  $$("[data-domain]").forEach(e => e.innerHTML = dotted(domain));
+  $$("[data-turn]").forEach(e => e.innerHTML = dotted("turn." + domain));
   $$("[data-domain-url]").forEach(e => e.textContent = "https://" + domain);
   $$("[data-ip]").forEach(e => e.textContent = ip);
 }
