@@ -76,19 +76,21 @@ fn key(url: &str) -> String {
 /// `(burst, refill per second)`. Burst plus a minute of refill equals the policy's per-minute
 /// number, so no 60-second window ever holds more: noteguard counts a sliding minute, and a
 /// bucket holding a full minute that also refills a full minute let twice through. A burst of
-/// two lets a badge and its NIP-58 award leave together.
+/// three lets a badge, the NIP-58 definition and the award leave together; with a burst of one
+/// the badge took the only room and the definition never went. Capped at half the limit, because
+/// the burst is paid for out of a slow relay's steady rate.
 fn shape_for(per_minute: u32) -> (f64, f64) {
-    let per_minute = per_minute as f64;
-    let burst = if per_minute >= 10.0 {
-        2.0
-    } else {
-        per_minute.min(1.0)
-    };
-    (burst, (per_minute - burst).max(0.0) / 60.0)
+    let burst = (per_minute / 2).clamp(1, 3).min(per_minute) as f64;
+    (burst, (per_minute as f64 - burst).max(0.0) / 60.0)
 }
 
 fn shape(url: &str) -> (f64, f64) {
     shape_for(policy_for(url).per_minute)
+}
+
+/// The most events one reservation on this relay can hold.
+pub fn burst(url: &str) -> u32 {
+    shape(url).0 as u32
 }
 
 fn refill(bucket: Bucket, (burst, rate): (f64, f64), now: Instant) -> f64 {
@@ -96,8 +98,8 @@ fn refill(bucket: Bucket, (burst, rate): (f64, f64), now: Instant) -> f64 {
     (bucket.tokens + elapsed * rate).min(burst)
 }
 
-fn wait_for_one(tokens: f64, rate: f64) -> Duration {
-    Duration::from_secs_f64(((1.0 - tokens) / rate).max(0.0))
+fn wait_for(n: f64, tokens: f64, rate: f64) -> Duration {
+    Duration::from_secs_f64(((n - tokens) / rate).max(0.0))
 }
 
 impl Pacer {
@@ -138,6 +140,11 @@ impl Pacer {
     /// until both have one. Neither is spent unless both have room, so a relay held back by the
     /// overall cap keeps its own room for when the cap refills.
     pub fn try_take(&mut self, url: &str, now: Instant) -> Result<(), Duration> {
+        self.try_take_n(url, 1, now)
+    }
+
+    /// Like `try_take`, for `n` events that must leave together: all of them or none.
+    pub fn try_take_n(&mut self, url: &str, n: u32, now: Instant) -> Result<(), Duration> {
         if let Some(wait) = self.cooling(url, now) {
             return Err(wait);
         }
@@ -145,25 +152,37 @@ impl Pacer {
         if rate <= 0.0 {
             return Err(BANNED_COOL_DOWN);
         }
+        let n = n as f64;
         let (_, overall_rate) = shape_for(OVERALL_PER_MINUTE);
         let tokens = self.tokens(url, now);
         let overall = self.overall_tokens(now);
-        if tokens >= 1.0 && overall >= 1.0 {
+        if tokens >= n && overall >= n {
             self.buckets.insert(
                 key(url),
                 Bucket {
-                    tokens: tokens - 1.0,
+                    tokens: tokens - n,
                     at: now,
                 },
             );
             self.overall = Bucket {
-                tokens: overall - 1.0,
+                tokens: overall - n,
                 at: now,
             };
             Ok(())
         } else {
-            Err(wait_for_one(tokens, rate).max(wait_for_one(overall, overall_rate)))
+            Err(wait_for(n, tokens, rate).max(wait_for(n, overall, overall_rate)))
         }
+    }
+
+    /// Returns room reserved for events that were never sent.
+    pub fn give_back(&mut self, url: &str, n: u32, now: Instant) {
+        let n = n as f64;
+        let tokens = (self.tokens(url, now) + n).min(shape(url).0);
+        self.buckets.insert(key(url), Bucket { tokens, at: now });
+        self.overall = Bucket {
+            tokens: (self.overall_tokens(now) + n).min(shape_for(OVERALL_PER_MINUTE).0),
+            at: now,
+        };
     }
 
     pub fn refused(&mut self, url: &str, refusal: Refusal, now: Instant) {
@@ -244,6 +263,65 @@ mod tests {
                 sent.len() >= (limit - 2) * 9,
                 "{relay}: still sends at close to its rate"
             );
+        }
+    }
+
+    #[test]
+    fn badge_definition_and_award_fit_in_one_reservation() {
+        // With a burst of one, the badge took the only room and the NIP-58 definition never went.
+        assert_eq!(burst("wss://relay.snort.social"), 3);
+        assert_eq!(burst(DAMUS), 2);
+        assert_eq!(burst("wss://relay.primal.net"), 2);
+        assert_eq!(burst("wss://unknown.example"), 2);
+    }
+
+    #[test]
+    fn a_refused_badge_gives_back_its_nip58_share() {
+        // Without this, a badge refused by its first relay spent the whole overall burst and
+        // could not try the next relay in the same run.
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        let snort = "wss://relay.snort.social";
+        let full = t0 + Duration::from_secs(60);
+        assert!(p.try_take_n(snort, 3, full).is_ok());
+        assert_eq!(p.available_overall(full), 0);
+        p.give_back(snort, 2, full);
+        assert_eq!(p.available_overall(full), 2);
+        assert!(p.try_take_n(DAMUS, 2, full).is_ok());
+    }
+
+    #[test]
+    fn try_take_n_spends_nothing_without_room_for_all() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        let snort = "wss://relay.snort.social";
+        let full = t0 + Duration::from_secs(60);
+        assert!(p.try_take(snort, full).is_ok());
+        assert!(p.try_take_n(snort, 3, full).is_err());
+        assert_eq!(
+            p.available(snort, full),
+            2,
+            "a refused reservation spends nothing"
+        );
+        assert!(p.try_take_n(snort, 2, full).is_ok());
+        assert_eq!(p.available(snort, full), 0);
+    }
+
+    #[test]
+    fn reserving_a_full_burst_never_exceeds_per_minute() {
+        for relay in [DAMUS, "wss://relay.snort.social", "wss://relay.primal.net"] {
+            let t0 = Instant::now();
+            let mut p = Pacer::new(t0);
+            let mut sent: Vec<Instant> = Vec::new();
+            for step in 0..6_000 {
+                let now = t0 + Duration::from_millis(step * 100);
+                let n = if step % 3 == 0 { burst(relay) } else { 1 };
+                if p.try_take_n(relay, n, now).is_ok() {
+                    sent.extend(std::iter::repeat_n(now, n as usize));
+                }
+            }
+            let limit = policy_for(relay).per_minute as usize;
+            assert!(max_in_any_minute(&sent) <= limit, "{relay}");
         }
     }
 
@@ -332,7 +410,7 @@ mod tests {
             at: later,
         };
         let snort_wait = p.try_take("wss://relay.snort.social", later).unwrap_err();
-        let overall_wait = Duration::from_secs_f64(60.0 / (OVERALL_PER_MINUTE as f64 - 2.0));
+        let overall_wait = Duration::from_secs_f64(1.0 / shape_for(OVERALL_PER_MINUTE).1);
         assert!(
             snort_wait.abs_diff(overall_wait) < Duration::from_millis(1),
             "{snort_wait:?} vs {overall_wait:?}"
@@ -345,7 +423,13 @@ mod tests {
         let mut p = Pacer::new(t0);
         assert_eq!(p.available(DAMUS, t0), 0);
         assert!(p.try_take(DAMUS, t0).is_err());
-        assert!(p.try_take(DAMUS, t0 + Duration::from_secs(16)).is_ok());
+        let first = Duration::from_secs_f64(1.0 / shape(DAMUS).1);
+        assert!(p
+            .try_take(DAMUS, t0 + first - Duration::from_millis(100))
+            .is_err());
+        assert!(p
+            .try_take(DAMUS, t0 + first + Duration::from_millis(1))
+            .is_ok());
     }
 
     #[test]

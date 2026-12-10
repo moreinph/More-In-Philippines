@@ -188,10 +188,12 @@ relay at a time:
   none, and the Host sees "The roster is too large for every relay." A relay skipped for lack of
   room, or that asked us to wait, gets the roster after the next debounce. Splitting the roster into
   several events is the kernel task.
-- **No minute ever holds more than a relay's number.** Each relay may send 2 events at once
-  (a badge and its NIP-58 award) if its number is 10 or more, otherwise 1, and the rest of the
-  minute refills only what is left. So damus gets at most 5 in any 60 s (4 a minute steady),
-  under noteguard's ~6. The NIP-58 definition takes an allowance too. While copies wait, the
+- **No minute ever holds more than a relay's number.** Each relay may send half its number at
+  once, between 1 and 3, and the rest of the minute refills only what is left. So damus gets at
+  most 5 in any 60 s (3 a minute steady), under noteguard's ~6. A badge reserves room on its
+  first relay for its NIP-58 definition and award as well, so they leave together: taken one
+  at a time (until 2026-12-10), a badge used the last of a slow relay's room and the definition
+  never went. A relay that holds only 2 sends the first lawyer's award at the renewal. While copies wait, the
   outbox checks every 5 s instead of every 30 s. A model of a 200-badge wave (owner page)
   had no refusals.
 - Allowances live in memory, one set per backend process, and start empty after a restart.
