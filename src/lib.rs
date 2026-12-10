@@ -24,3 +24,6 @@ pub use origin::OriginMarker;
 pub use source::ReadSource;
 pub use source::ics::IcsSource;
 pub use store::{MemoryStore, Store, SyncState};
+
+#[cfg(feature = "fetch")]
+pub mod fetch;

@@ -74,9 +74,10 @@ moreinlaw-calendar-sync = { version = "0.1", features = ["sync"] }
 
 ## Status
 
-Early scaffolding (0.1.0). Not yet built: the ICS, CSV and JSON readers, repeating-event
-expansion, HTTP fetching, slot mapping, the two-way writers and the command-line tool. Depends on
-`moreinlaw-kernel` 0.7 for the external-block type, which isn't released yet.
+0.1.0, early. Working: the ICS reader (Google Calendar, Outlook) with repeating events,
+HTTP fetching with caching and size limits, diffing, the in-memory store, and the
+`--dry-run` command. Not yet built: the CSV and JSON readers, slot mapping, the sync run, push
+mode and the two-way writers. Expect the API to change before 1.0.
 
 ## Tests
 
@@ -84,3 +85,15 @@ expansion, HTTP fetching, slot mapping, the two-way writers and the command-line
 cargo test
 cargo test --all-features
 ```
+
+## Command line
+
+Only `--dry-run` exists so far. It reads one ICS calendar and prints the busy blocks it would
+import, writing nothing:
+```bash
+    moreinlaw-calendar-sync --dry-run calendar.ics
+    moreinlaw-calendar-sync --dry-run "https://calendar.google.com/calendar/ical/.../basic.ics" --tz Asia/Manila
+```
+
+`--full` also prints event titles. A secret calendar link typed on the command line ends up in
+your shell history, so prefer a downloaded file for private calendars.
