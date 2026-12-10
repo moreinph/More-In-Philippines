@@ -51,13 +51,22 @@ a { color: var(--accent-strong); text-underline-offset: 3px; }
 .rail li[data-state="current"] { color: var(--ink); font-weight: 600; }
 .rail li[data-state="current"] .dot { border: 2px solid var(--accent); color: var(--accent-strong); background: var(--paper); }
 
-.progress { margin: 0 0 12px; color: var(--ink-2); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.progress { display: flex; align-items: center; gap: 14px; margin: 0 0 14px; color: var(--ink-2); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.progress p { margin: 0; }
 @media (min-width: 960px) { .progress { display: none; } }
+.rail li { position: relative; padding: 10px 0; }
+.rail li:not(:last-child)::after { content: ""; position: absolute; left: 11px; top: calc(50% + 12px); width: 2px; height: calc(100% - 24px); border-radius: 1px; background: var(--line); transition: background .4s var(--ease); }
+.rail li[data-state="done"]::after { background: var(--ink); }
+.progress-bar { flex: 1; max-width: 220px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.progress-bar span { display: block; width: 0; height: 100%; background: var(--accent); transition: width .4s var(--ease); }
+.spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.note { margin: 0 0 20px; padding: 14px 16px; border-radius: 12px; background: var(--warn-bg); }
 
 .card { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: clamp(22px, 5vw, 44px); box-shadow: 0 1px 2px rgba(16, 45, 55, .05), 0 12px 32px -18px rgba(16, 45, 55, .18); }
 section[data-screen] { animation: enter .42s var(--ease) both; }
 @keyframes enter { from { opacity: 0; transform: translateY(8px); } }
-@media (prefers-reduced-motion: reduce) { section[data-screen], .done-badge { animation: none; } .pill[data-status="testing"] .pulse, .pulse { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { section[data-screen], .done-badge { animation: none; } .pill[data-status="testing"] .pulse, .pulse, .spin { animation: none !important; } }
 
 h1 { font: 400 clamp(1.65rem, 4vw, 2.1rem)/1.18 var(--serif); letter-spacing: -.015em; margin: 0 0 12px; text-wrap: balance; }
 h1:focus { outline: none; }
@@ -283,7 +292,7 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
   <nav class="rail" aria-label="Setup steps"><ol id="rail"></ol></nav>
 
   <main>
-    <p class="progress" id="progress" aria-live="polite"></p>
+    <div class="progress" id="progress-wrap" hidden><p id="progress" aria-live="polite"></p><div class="progress-bar" aria-hidden="true"><span id="progress-fill"></span></div></div>
     <div class="card">
 
       <section data-screen="loading">
@@ -433,6 +442,7 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
       <section data-screen="firewall" hidden>
         <h1 tabindex="-1">Open these ports in your server provider's firewall</h1>
         <p class="lead">MoreInLaw needs every one of them for its website and video calls. This page tests each from your browser and goes on only when they all pass.</p>
+        <p class="note" id="on-server-note" hidden>This browser is on the server itself, so it can't see your firewall: its tests would pass with every port closed. Open each port in your provider's firewall, then tick it.</p>
         <ul class="ports" aria-live="polite">
           <li data-port="tcp80">
             <div><div class="port-name">TCP 80 and 443</div><div class="port-why">The website and its security certificate</div></div>
@@ -637,13 +647,17 @@ function show(id) {
     li.querySelector(".dot").innerHTML = st === "done" ? icon("check") : String(i + 1);
     if (st === "current") li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
   });
-  $("#progress").textContent = at >= 0 ? "Step " + (at + 1) + " of " + RAIL.length + ": " + RAIL[at] : "";
+  $("#progress-wrap").hidden = at < 0;
+  if (at >= 0) {
+    $("#progress").textContent = "Step " + (at + 1) + " of " + RAIL.length + " · " + RAIL[at];
+    $("#progress-fill").style.width = (at + 1) / RAIL.length * 100 + "%";
+  }
   fill();
   if (id === "keys") showKeys();
   const h = $('[data-screen="' + id + '"] h1:not([hidden] h1)');
   if (h) h.focus({ preventScroll: true });
   window.scrollTo({ top: 0 });
-  if (id === "firewall") testPorts();
+  if (id === "firewall") state.info.onServer ? tickMode() : testPorts();
 }
 
 function fill() {
@@ -928,7 +942,29 @@ async function testPorts() {
   refreshRun();
 }
 function portsOpen() { return state.ports.tcp80 && Object.values(state.ports.udp).length > 0 && Object.values(state.ports.udp).every(Boolean); }
-function refreshRun() { $("#run").disabled = testing || !(portsOpen() && $("#tcp3478").checked); }
+function refreshRun() {
+  $("#run").disabled = state.info.onServer
+    ? !($$("[data-tick]").every(c => c.checked) && $("#tcp3478").checked)
+    : testing || !(portsOpen() && $("#tcp3478").checked);
+}
+function tickMode() {
+  if (!$("[data-tick]")) {
+    for (const key of ["tcp80", "udp3478", "udprange"]) {
+      $('[data-port="' + key + '"] .pill').outerHTML = '<label class="tick"><input type="checkbox" data-tick="' + key + '"> Opened</label>';
+      const more = $('[data-port="' + key + '"] [data-more]');
+      if (more) more.hidden = true;
+    }
+    $("#on-server-note").hidden = false;
+    $('[data-screen="firewall"] .lead').textContent = "MoreInLaw needs every one of them for its website and video calls.";
+    $("#retest").hidden = true;
+  }
+  refreshRun();
+}
+function ticks() {
+  const t = { tcp3478: $("#tcp3478").checked };
+  $$("[data-tick]").forEach(c => { t[c.dataset.tick] = c.checked; });
+  return t;
+}
 
 function payload() {
   const a = { ...state.answers };
@@ -941,8 +977,10 @@ async function runChecks() {
   $("#checks").innerHTML = "";
   $("#stop").hidden = true; $("#buckets").hidden = true; $("#run-error").hidden = true;
   state.since = 0; state.current = null; state.stopStep = null; state.handover = null; state.claim = null; state.adminNpub = null;
-  try { await api("/api/run", { answers: payload(), tcp3478: $("#tcp3478").checked }); }
-  catch (e) { $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
+  $("#checks").innerHTML = '<li data-status="running" data-placeholder="1"><span class="mark" aria-hidden="true"><span class="spin"></span></span><div class="check-title">Starting the checks…</div></li>';
+  state.current = $("#checks li");
+  try { await api("/api/run", { answers: payload(), tcp3478: $("#tcp3478").checked, ticks: ticks() }); }
+  catch (e) { $("#checks").innerHTML = ""; $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
   for (;;) {
     let r;
     try { r = await api("/api/events?since=" + state.since); }
@@ -964,10 +1002,11 @@ function onEvent(e) {
   const [kind, a, b] = e;
   const row = state.current;
   if (kind === "step") {
+    if (row && row.dataset.placeholder) { row.remove(); state.current = null; }
     finishRow();
     const li = document.createElement("li");
     li.dataset.status = "running"; li.dataset.step = b;
-    li.innerHTML = '<span class="mark" aria-hidden="true"><span class="pulse"></span></span><div class="check-title">' + text(STEP_NAMES[b] || b) + "</div>";
+    li.innerHTML = '<span class="mark" aria-hidden="true"><span class="spin"></span></span><div class="check-title">' + text(STEP_NAMES[b] || b) + "</div>";
     $("#checks").append(li);
     state.current = li;
   } else if (kind === "ok" && row) {
@@ -1129,6 +1168,7 @@ bindForms();
 bindRegionCombo();
 $("#connect-form").addEventListener("submit", e => { e.preventDefault(); connect($("#code").value); });
 $("#tcp3478").addEventListener("change", refreshRun);
+document.addEventListener("change", e => { if (e.target.matches("[data-tick]")) refreshRun(); });
 $("#retest").addEventListener("click", testPorts);
 $("#run").addEventListener("click", runChecks);
 $("#again").addEventListener("click", runChecks);

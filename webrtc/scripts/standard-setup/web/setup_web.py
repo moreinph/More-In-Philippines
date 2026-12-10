@@ -11,6 +11,7 @@ import http.cookies
 import http.server
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -178,10 +179,11 @@ class PageHandler(Handler):
             return
         s = self.mil
         if path == "/api/info":
-            host = self.host()
+            host, on_server = self.host(), self.client_address[0] in s.own_ips
             return self.send(200, {
-                "summary": s.summary, "version": s.version, "publicIp": host if IPV4.match(host) else s.ip,
-                "udp": s.udp_ports, "httpPort": s.http_port})
+                "summary": s.summary, "version": s.version,
+                "publicIp": host if IPV4.match(host) and not on_server else s.ip,
+                "udp": s.udp_ports, "httpPort": s.http_port, "onServer": on_server})
         if path == "/api/ports":
             return self.send(200, {"udp": dict(s.hits), "tcp80": self.client_address[0] in s.seen_80})
         if path == "/api/events":
@@ -213,7 +215,14 @@ class PageHandler(Handler):
             problem = answers_problem(data.get("answers"))
             if problem:
                 return self.error(400, problem)
-            if not (all(s.hits.values()) and data.get("tcp3478") is True and self.client_address[0] in s.seen_80):
+            # A browser on this machine reaches it without passing the firewall, so its tests would
+            # pass with every port closed; there the person ticks each port instead.
+            if self.client_address[0] in s.own_ips:
+                ticks = data.get("ticks") or {}
+                ports_ok = all(ticks.get(k) is True for k in ("tcp80", "udp3478", "udprange", "tcp3478"))
+            else:
+                ports_ok = all(s.hits.values()) and data.get("tcp3478") is True and self.client_address[0] in s.seen_80
+            if not ports_ok:
                 return self.error(400, "Every port must be open first.")
             if not s.run(data["answers"]):
                 return self.error(409, "The checks are already running.")
@@ -252,8 +261,9 @@ class PageHandler(Handler):
 
 class Setup:
     def __init__(self, install, workdir, summary="", version="", ip="", code=None, http_port=80,
-                 https_port=443, udp_ports=None, bind="", idle=3600):
+                 https_port=443, udp_ports=None, bind="", idle=3600, own_ips=None):
         self.install, self.workdir = install, workdir
+        self.own_ips = set(own_ips or ())
         self.summary, self.version, self.ip = summary, version, ip
         self.code = code or new_code()
         self.http_port, self.https_port, self.bind, self.idle = http_port, https_port, bind, idle
@@ -431,13 +441,54 @@ class Setup:
         return 1
 
 
+def terminal_link(url, on):
+    """url as a hyperlink most terminals open with a click (OSC 8), or plain where that would show as junk."""
+    return f"\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\" if on else url
+
+
+def loginctl(kind, name, prop):
+    r = subprocess.run(["loginctl", "show-" + kind, name, "--property", prop, "--value"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def open_on_desktop(url):
+    """Opens url in the browser of the person who ran sudo, when they are logged in at this machine's
+    own screen. Over SSH there is no browser here to open, so it returns False and the link is all."""
+    user = os.environ.get("SUDO_USER")
+    if not user or not shutil.which("loginctl"):
+        return False
+    session = loginctl("user", user, "Display")
+    if not session or loginctl("session", session, "Remote") != "no":
+        return False
+    kind = loginctl("session", session, "Type")
+    if kind not in ("x11", "wayland"):
+        return False
+    try:
+        runtime = f"/run/user/{pwd.getpwnam(user).pw_uid}"
+        env = [f"XDG_RUNTIME_DIR={runtime}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus",
+               f"DISPLAY={loginctl('session', session, 'Display') or ':0'}"]
+        # shortcut: assumes the first Wayland socket; a second Wayland login on one machine would miss it.
+        if kind == "wayland":
+            env.append("WAYLAND_DISPLAY=wayland-0")
+        # Never as root: a browser running as root could change anything on the server.
+        subprocess.Popen(["runuser", "-u", user, "--", "env", *env, "xdg-open", url],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except (KeyError, OSError):
+        return False
+    return True
+
+
 def print_link(setup, internal_ip):
     host = setup.ip or "<your server's public IP>"
     port = "" if setup.http_port == 80 else f":{setup.http_port}"
+    url = f"http://{host}{port}/#code={setup.code}"
+    if open_on_desktop(f"http://127.0.0.1{port}/#code={setup.code}"):
+        print("\n  Opening the setup page in this computer's browser. To use another computer, open:")
+    else:
+        print("\n  Open this link in a browser on your own computer (click it, or Ctrl+click):")
     print(f"""
-  Open this link in a browser on your own computer:
-
-    http://{host}{port}/#code={setup.code}
+    {terminal_link(url, sys.stdout.isatty() and not os.environ.get("NO_COLOR"))}
 """)
     if not setup.ip:
         print(f"  The public IP could not be detected: it is in your server provider's console (this server's own\n"
@@ -465,7 +516,7 @@ def main(argv=None):
                   version=args.version, ip=args.ip,
                   http_port=int(env.get("MIL_WEB_HTTP_PORT", 80)), https_port=int(env.get("MIL_WEB_HTTPS_PORT", 443)),
                   udp_ports=dict(zip(UDP_LABELS, map(int, udp.split(",")))) if udp else None,
-                  bind=env.get("MIL_WEB_BIND", ""))
+                  bind=env.get("MIL_WEB_BIND", ""), own_ips={"127.0.0.1", "::1", args.ip, args.internal_ip} - {""})
     try:
         setup.start()
     except (OSError, subprocess.CalledProcessError) as e:

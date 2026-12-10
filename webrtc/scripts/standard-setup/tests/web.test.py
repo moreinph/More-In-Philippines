@@ -5,6 +5,7 @@
 #
 #   python3 webrtc/scripts/standard-setup/tests/web.test.py
 
+import getpass
 import http.client
 import importlib.util
 import json
@@ -51,12 +52,17 @@ class SetupWebTest(unittest.TestCase):
         self.setup = setup_web.Setup(
             install=self.install, workdir=tempfile.mkdtemp(dir=self.dir), summary="root, x86_64",
             version="v1.2.0", ip="127.0.0.1", code="ABCD-EFGH-JKMN-PQRS", http_port=0, https_port=0,
-            udp_ports={"3478": 0, "49152": 0, "50175": 0}, bind="127.0.0.1", idle=self.idle())
+            udp_ports={"3478": 0, "49152": 0, "50175": 0}, bind="127.0.0.1", idle=self.idle(),
+            own_ips=self.own_ips())
         self.setup.start()
         self.cookie = None
 
     def idle(self):
         return 60
+
+    # The tests' browser is on 127.0.0.1; by default the page treats it as another computer.
+    def own_ips(self):
+        return set()
 
     def tearDown(self):
         self.setup.stop("test over")
@@ -267,6 +273,84 @@ class Handover(SetupWebTest):
             self.assertEqual(f.read().strip(), "go")
         with open(os.path.join(self.dir, "port")) as f:
             self.assertEqual(f.read().strip(), "closed")
+
+
+class OnTheServer(SetupWebTest):
+    TICKS = {"tcp80": True, "udp3478": True, "udprange": True, "tcp3478": True}
+
+    def own_ips(self):
+        return {"127.0.0.1"}
+
+    def test_a_browser_on_the_server_itself_confirms_each_port_by_a_tick(self):
+        self.sign_in()
+        _, body = self.request("GET", "/api/info")
+        self.assertTrue(body["onServer"])
+        r, _ = self.request("POST", "/api/run", {"answers": ANSWERS, "tcp3478": True, "ticks": {**self.TICKS, "udprange": False}})
+        self.assertEqual(r.status, 400)
+        r, body = self.request("POST", "/api/run", {"answers": ANSWERS, "ticks": self.TICKS})
+        self.assertEqual(r.status, 200, body)
+
+
+class Ticks(SetupWebTest):
+    def test_ticks_count_for_nothing_from_another_computer(self):
+        self.sign_in()
+        _, body = self.request("GET", "/api/info")
+        self.assertFalse(body["onServer"])
+        r, _ = self.request("POST", "/api/run", {"answers": ANSWERS, "tcp3478": True, "ticks": OnTheServer.TICKS})
+        self.assertEqual(r.status, 400)
+
+
+class Terminal(unittest.TestCase):
+    def test_the_link_is_clickable_only_on_a_terminal(self):
+        url = "http://203.0.113.10/#code=ABCD"
+        self.assertEqual(setup_web.terminal_link(url, False), url)
+        self.assertEqual(setup_web.terminal_link(url, True), "\x1b]8;;" + url + "\x1b\\" + url + "\x1b]8;;\x1b\\")
+
+    def fake(self, name, body):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write(stub(body))
+        os.chmod(path, 0o755)
+
+    def setUp(self):
+        self.bin = tempfile.mkdtemp()
+        self.calls = os.path.join(self.bin, "calls")
+        self.env = dict(os.environ)
+        os.environ["PATH"] = self.bin + os.pathsep + os.environ["PATH"]
+        os.environ["SUDO_USER"] = getpass.getuser()
+        os.environ["CALLS"] = self.calls
+        self.fake("runuser", 'echo "runuser $*" >>"$CALLS"\n')
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.env)
+
+    def loginctl(self, remote):
+        self.fake("loginctl", f"""
+            case "$1 $4" in
+              "show-user Display") echo 3 ;;
+              "show-session Remote") echo {remote} ;;
+              "show-session Type") echo x11 ;;
+              "show-session Display") echo :0 ;;
+            esac
+        """)
+
+    def called(self):
+        time.sleep(0.3)
+        return open(self.calls).read() if os.path.exists(self.calls) else ""
+
+    def test_a_desktop_on_this_machine_opens_the_link_as_the_person_who_ran_sudo(self):
+        self.loginctl("no")
+        self.assertTrue(setup_web.open_on_desktop("http://127.0.0.1/#code=ABCD"))
+        got = self.called()
+        self.assertIn("-u " + getpass.getuser() + " -- env", got)
+        self.assertIn("DISPLAY=:0", got)
+        self.assertIn("xdg-open http://127.0.0.1/#code=ABCD", got)
+
+    def test_a_remote_login_opens_nothing(self):
+        self.loginctl("yes")
+        self.assertFalse(setup_web.open_on_desktop("http://127.0.0.1/#code=ABCD"))
+        self.assertEqual(self.called(), "")
 
 
 class Idle(SetupWebTest):
