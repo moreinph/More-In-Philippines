@@ -31,13 +31,13 @@ The script shortens each server line to one row in your local time, adds who joi
 and hides gcloud's tunnel notices:
 
 ```
-10:54:32          ▶ lawyer 22-17-b0  joined
-11:04:31  t 9m59  · lawyer 22-17-b0  mic ok  firefox
-11:16:25          ▶ client 22-17-a8  joined
-11:19:22  t 2m57  ✖ client 22-17-a8  mic CUT 0.4s/3  quiet -46dB  hears 22-17-b0 network-loss  loss 2.6% rtt 263ms relay
-11:19:31  t24m59  ! lawyer 22-17-b0  ice-state  other 22-17-a8  state disconnected
-11:20:33          ■ client 22-17-a8  SUMMARY call 4m07  25/26 bad  cut 9.5s/48  network loss 25  worst t0m(mic)
-11:20:33          ◀ client 22-17-a8  left
+10:54:32          ▶ lawyer b0aa1111  joined
+11:04:31  t 9m59  · lawyer b0aa1111  mic ok  firefox
+11:16:25          ▶ client 9c1e77ab  joined
+11:19:22  t 2m57  ✖ client 9c1e77ab  mic CUT 0.4s/3  quiet -46dB  hears b0aa1111 network-loss  loss 2.6% rtt 263ms relay
+11:19:31  t24m59  ! lawyer b0aa1111  ice-state  other 9c1e77ab  state disconnected
+11:20:33          ■ client 9c1e77ab  SUMMARY call 4m07  25/26 bad  cut 9.5s/48  network loss 25  worst t0m(mic)
+11:20:33          ◀ client 9c1e77ab  left
 ```
 
 `t` is time since that person joined. A row leaves out empty fields, the normal `direct` path and
@@ -137,7 +137,7 @@ link changes (after it has held for about 6 s), every 5 minutes, and when the pe
 line per other person:
 
 ```
-[conn] t=0m12s room=22 side=client role=client peer=22-15-ba browser=chrome/131 signaling=open turn=yes trigger=change | other=22-15-57 state=connected ice=connected path=direct verdict=connected-stun pair=srflx/srflx/udp cand=h1s1p0r1m1/h1s1p0r1m0 audio=send+recv video=send+recv vcodec=vp8 vdec=ok dials=1 offer=ours
+[conn] t=0m12s room=22 side=client role=client peer=7728950e browser=chrome/131 signaling=open turn=yes trigger=change | other=9c1e77ab state=connected ice=connected path=direct verdict=connected-stun pair=srflx/srflx/udp cand=h1s1p0r1m1/h1s1p0r1m0 audio=send+recv video=send+recv vcodec=vp8 vdec=ok vfps=24 vfreeze=0 qlim=none vplay=ok dials=1 drops=0 offer=ours
 ```
 
 The browser reports what it can see. The server adds what only it knows: everyone else in the
@@ -160,12 +160,17 @@ Code: `src/components/Video/connectionReporter.ts`, `src/components/Utils/mediaF
 | `audio`, `video` | Packets actually moving to and from that person: `send+recv`, `send`, `recv`, `none` (`unknown` on the first reading) |
 | `vcodec` | Video format arriving from that person: `vp8`, `vp9`, `h264` or `av1`. `-` when no video arrives, or when the browser does not say (some Firefox versions). |
 | `vdec` | `ok`: this browser is turning their video into pictures. `stuck`: video arrives but nothing is played, for two readings in a row. `-`: no video arriving, for example a camera that is off. |
+| `vfps` | Incoming decoded video frame rate (rounded fps), or `-` when no video is arriving. |
+| `vfreeze` | Cumulative video freeze count reported by the browser on incoming video, or `-` when absent. |
+| `qlim` | Outbound video quality limitation reason on this sender (`none`, `cpu`, `bandwidth`, `other`, or `-`). |
+| `vplay` | DOM `<video>` playback state when remote video is arriving: `ok`, `paused`, `blank` (element missing, detached, or zero video dimensions for two readings in a row), or `-`. |
 | `dials` | How many times this browser tried to call that person |
+| `drops` | How many times this link entered `disconnected` or `failed` (catches brief <6 s ICE hiccups that self-heal between reports) |
 | `offer` | Which side should start the call for this pair: `ours` or `theirs` |
 | `room=absent` | This browser still shows someone the server no longer has in the room (a ghost) |
 
 The level is `WARN` when `state` is not `connected`, `signaling` is not `open`, there is
-`room=absent`, or `vdec=stuck`. Sound or video flow alone is never a warning: a muted microphone
+`room=absent`, `vdec=stuck`, or `vplay` is `blank` or `paused`. Sound or video flow alone is never a warning: a muted microphone
 or a camera that is off looks the same.
 
 | `state` | Points to |
@@ -241,8 +246,7 @@ Read the viewer's line for the person they can't see:
   and `browser`.
 - No `recv` in `video` while the sender's line shows `send` to them: the video never reached that
   connection.
-- `vdec=ok` while they still see black: the screen is not showing it. These lines do not cover
-  that case yet.
+- `vdec=ok vplay=blank` or `vplay=paused`: video is decoding in WebRTC, but the tile's `<video>` element is not painting it (blank/detached or paused).
 
 ## Logs Explorer queries
 

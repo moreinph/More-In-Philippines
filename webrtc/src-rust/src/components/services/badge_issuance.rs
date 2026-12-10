@@ -78,7 +78,8 @@ pub async fn attempt_account_badge(pool: &PgPool, npub: &str, badge_type: &str) 
     }
 
     // Resolve a display name best-effort across the sources that actually hold
-    // one server-side (lawyers → latest affidavit submission; paralegal →
+    // one server-side (lawyers → verified name, which a lawyer claimed from a
+    // Host's bulk upload has without any submission, then the latest affidavit submission; paralegal →
     // admin_persona_profiles). Super admins have no stored name, so the npub
     // is the fallback identity on the card.
     let row = match sqlx::query!(
@@ -86,6 +87,8 @@ pub async fn attempt_account_badge(pool: &PgPool, npub: &str, badge_type: &str) 
         SELECT
             u.id AS user_id,
             COALESCE(
+                (SELECT NULLIF(btrim(verified_name), '') FROM lawyer_profiles
+                 WHERE user_id = u.id),
                 (SELECT full_name FROM affidavit_screening_submissions
                  WHERE lawyer_id = u.id ORDER BY created_at DESC LIMIT 1),
                 (SELECT full_name FROM admin_persona_profiles

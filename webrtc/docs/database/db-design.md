@@ -1,7 +1,7 @@
 # Database structure
 
 The PostgreSQL schema as it stands, table by table. Last checked against the database on
-2026-12-09, after `db/migrations/145_lawyer_bridge.sql`.
+2026-12-09, after `db/migrations/145_lawyer_bridge.sql` (143 included).
 
 The source of truth is `webrtc/db/schema.sql` with every `db/migrations/*.sql` replayed on top, in
 the order `webrtc/scripts/deploy-migrate.sh` uses (`sort -V`). To re-check this document after a
@@ -597,9 +597,14 @@ kind-30000 group roster (which accounts this Host vouches for).
 | last_published_at | timestamptz | | |
 | member_count | integer | NOT NULL | 0 |
 | updated_by_user_id | integer | | |
+| dirty_since | timestamptz | | |
 
 - PRIMARY KEY (id); CHECK (id = 1) — singleton row
 - FOREIGN KEY (updated_by_user_id) → users(id) ON DELETE SET NULL
+
+> Note: `dirty_since` (migration 143) is set when an approval or revocation changes the roster. A
+> worker republishes at most once a minute while it is set, so a wave of claims does not republish
+> the whole roster once per lawyer.
 
 > Note: it holds no event *content*; the roster comes from the accounts table. Only what was last
 > published, and when, is stored, so a republish can tell whether it would be a no-op. Its old
@@ -1314,6 +1319,98 @@ backend authorization source.
 > Note: the `nostr_*` columns are a delivery outbox for publishing the badge to relays, the same
 > retry-with-backoff pattern `support_tickets` uses for its GitHub outbox — publishing is
 > best-effort and must never block badge issuance itself.
+
+## **`account_badge_relay_deliveries`** — what each relay answered for each badge publish.
+
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| badge_id | bigint | NOT NULL | |
+| relay_url | text | NOT NULL | |
+| status | text | NOT NULL | 'pending' |
+| attempts | integer | NOT NULL | 0 |
+| last_error | text | | |
+| next_attempt_at | timestamptz | NOT NULL | now() |
+| delivered_at | timestamptz | | |
+
+- PRIMARY KEY (badge_id, relay_url)
+- CHECK: status IN ('pending','delivered','partial')
+- FOREIGN KEY (badge_id) → account_badges(id) ON DELETE CASCADE
+- INDEX `idx_account_badge_relay_deliveries_due` ON (next_attempt_at) WHERE status = 'pending'
+
+> Note: added by migration 143. `account_badges` is marked `delivered` once any relay accepts, as
+> before, because login renewal and the watermark re-send requeue only `delivered` rows. A relay
+> that missed stays `pending` here and is retried on a later sweep, never inline, so a dead relay
+> cannot hold up the queue. After the last attempt it becomes `partial`. The Host page's badge
+> queue counts read this table.
+
+## **`lawyer_account_batches`** — one row per bulk upload of lawyer accounts by the Host.
+
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| id | bigint | NOT NULL | nextval(...) |
+| label | text | NOT NULL | |
+| created_by_user_id | integer | | |
+| created_at | timestamptz | NOT NULL | now() |
+
+- PRIMARY KEY (id)
+- FOREIGN KEY (created_by_user_id) → users(id) ON DELETE SET NULL
+
+> Note: added by migration 143. Groups the accounts in `provisioned_lawyer_accounts` for the Host's
+> Accounts → Lawyer accounts list.
+
+## **`provisioned_lawyer_accounts`** — a lawyer account the Host created, waiting to be claimed with a one-time code.
+
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| id | bigint | NOT NULL | nextval(...) |
+| batch_id | bigint | NOT NULL | |
+| full_name | text | NOT NULL | |
+| group_label | text | | |
+| email | text | | |
+| code_hmac | text | NOT NULL | |
+| code_expires_at | timestamptz | NOT NULL | |
+| status | text | NOT NULL | 'awaiting' |
+| roll_conflict_at | timestamptz | | |
+| roll_source | text | | |
+| ibp_name_mismatch | text | | |
+| unverified_roll_hmac | text | | |
+| user_id | integer | | |
+| claimed_at | timestamptz | | |
+| created_at | timestamptz | NOT NULL | now() |
+
+- PRIMARY KEY (id); UNIQUE (code_hmac)
+- CHECK: btrim(full_name) <> '' AND length(full_name) <= 200
+- CHECK: status IN ('awaiting','claimed','revoked')
+- CHECK: roll_source IN ('ibp','typed')
+- FOREIGN KEY (batch_id) → lawyer_account_batches(id) ON DELETE CASCADE
+- FOREIGN KEY (user_id) → users(id) ON DELETE SET NULL
+- INDEX on (batch_id, status, id); INDEX on (group_label); INDEX on (lower(full_name) text_pattern_ops) — name prefix search
+
+> Note: added by migration 143. The code itself is never stored, only its HMAC under
+> `CLAIM_CODE_HMAC_KEY`, so the table cannot be turned back into codes. No `users` row exists
+> until the lawyer claims; the claim creates an approved lawyer with the Host's name as the
+> verified name. "Expired" is not a status: it is computed from `code_expires_at` when read.
+> `roll_conflict_at` flags a claim refused because another account holds the roll number.
+> `roll_source` says where the claim's roll number came from: `ibp` when read from the QR on the
+> lawyer's IBP card and found in IBP's records, `typed` when the QR or IBP failed and the lawyer
+> typed it (the Host sees "Roll number not verified"). A typed roll, or one from a card
+> whose IBP name differs from the Host's, is kept in `unverified_roll_hmac`, never in `lawyer_profiles`,
+> so someone else's number cannot lock out the lawyer who later proves it with their own card. `ibp_name_mismatch` holds IBP's name only
+> when it differs from the Host's; nothing else from the IBP check is stored.
+
+## **`retired_lawyer_keys`** — npubs a lawyer replaced through "Change my key".
+
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| npub | text | NOT NULL | |
+| user_id | integer | | |
+| retired_at | timestamptz | NOT NULL | now() |
+
+- PRIMARY KEY (npub)
+- FOREIGN KEY (user_id) → users(id) ON DELETE CASCADE
+
+> Note: added by migration 143. `ensure_key_not_retired` refuses these npubs on every login and
+> signup path with `KEY_REPLACED`, so an old key cannot sign back in after a change.
 
 ## **`lawyer_cleanup_worker_config`** / **`lawyer_cleanup_breaker_episode`** — singleton
 config/circuit-breaker rows for a background lawyer-cleanup worker.

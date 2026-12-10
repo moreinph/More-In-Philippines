@@ -30,7 +30,7 @@ import TabPermissionsEditor from "./TabPermissions/TabPermissionsEditor";
 import ProfileBadge from "../ProfileSettings/components/ProfileBadge";
 import BrandingPanel from "./Branding/BrandingPanel";
 import { TAB_ORDER, TAB_META, TabKey } from "./tabCatalog";
-import { HostPageHeader } from "./hostChrome";
+import { HostPageHeader, WIDE_SCREEN_ZOOM } from "./hostChrome";
 import { hostPageTitle } from "./hostPageTitle";
 import { usePageTitle } from "../Chat/unreadTitle";
 
@@ -474,7 +474,7 @@ function SuperAdminMain() {
         }}
       >
         {/* Capped so tables and forms don't run the full width of a 4K screen. */}
-        <Box sx={{ maxWidth: 1800, mx: "auto" }}>{renderPane()}</Box>
+        <Box sx={{ maxWidth: 1800, mx: "auto", ...WIDE_SCREEN_ZOOM }}>{renderPane()}</Box>
       </Box>
     </Box>
   );

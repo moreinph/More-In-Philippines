@@ -107,7 +107,7 @@ class Config:
         # publish-images.sh's PUBLIC_AR_HOST, which Standard setup firms install from; read without signing in.
         self.public_registry_url = env("PUBLIC_REGISTRY_URL",
                                        "https://asia-southeast1-docker.pkg.dev/v2/moreinlaw-public-images/moreinlaw/").rstrip("/") + "/"
-        self.releases_every = int(env("RELEASES_EVERY", "600"))
+        self.releases_every = int(env("RELEASES_EVERY", "120"))
         # Rechecked this often only while the Connection tab is open; the history keeps relay_probe_every.
         self.live_every = int(env("CONNECTION_LIVE_EVERY", "30"))
         # Empty leaves the Docker tab saying it is not connected; compose sets it to the proxy.

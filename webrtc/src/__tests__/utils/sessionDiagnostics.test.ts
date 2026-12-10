@@ -380,6 +380,7 @@ describe("classifyVerdict", () => {
     selectedPair: null,
     states: [],
     dialAttempts: 0,
+    iceDrops: 0,
     lastError: null,
     ...over,
   });

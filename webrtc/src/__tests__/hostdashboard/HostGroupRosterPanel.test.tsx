@@ -72,6 +72,40 @@ describe("HostGroupRosterPanel", () => {
     expect(screen.queryByText(/last publish listed/)).not.toBeInTheDocument();
   });
 
+  it("says the roster lists only the capped number when over the cap", async () => {
+    mockedApi.get.mockResolvedValueOnce({
+      data: {
+        current_member_count: 12345,
+        listed_member_count: 10000,
+        last_event_id: "abc123def456789",
+        last_published_at: "2026-09-17T00:00:00Z",
+        member_count: 10000,
+      },
+    });
+
+    render(<HostGroupRosterPanel />);
+
+    expect(await screen.findByText("12345")).toBeInTheDocument();
+    expect(screen.getByText("The roster lists 10,000 of 12,345 members.")).toBeInTheDocument();
+  });
+
+  it("shows no cap notice under the cap", async () => {
+    mockedApi.get.mockResolvedValueOnce({
+      data: {
+        current_member_count: 41,
+        listed_member_count: 41,
+        last_event_id: null,
+        last_published_at: null,
+        member_count: 0,
+      },
+    });
+
+    render(<HostGroupRosterPanel />);
+
+    expect(await screen.findByText("41")).toBeInTheDocument();
+    expect(screen.queryByText(/The roster lists/)).not.toBeInTheDocument();
+  });
+
   it("shows an error alert if the initial fetch fails", async () => {
     mockedApi.get.mockRejectedValueOnce(new Error("boom"));
 

@@ -63,23 +63,23 @@ t_format_colours_warn_and_summary_only_on_a_tty() {
   grep -q $'\e\[1m.*SUMMARY' <<<"$out" || fail "SUMMARY line not bold on a tty"
 }
 
-PEER_A="22-17-b0aa-1111-2222-3333-444455556666"
-PEER_B="9c1e77ab-0000-1111-2222-333344445555"
-REPORT_EMPTY='2026-11-25T03:04:31.635563Z  INFO [audio-health] t=9m59s room=22 side=lawyer peer=22-17-b0 other=- mic=ok hearing=- | - | mic_cut=- mic_quiet_p10=- | nc=on eq=on share=off muted=off browser=firefox trigger=periodic period=60s'
-REPORT_FULL='2026-11-25T03:08:31.000000Z  INFO [audio-health] t=13m59s room=22 side=lawyer peer=22-17-b0 other=9c1e77ab mic=ok hearing=ok | loss=0.0% uplink_loss=0.0% concealed=0.3% rtt=40ms glitch=0ms path=direct | mic_cut=- mic_speech=31s mic_quiet_p10=-58dB | nc=on eq=on share=on muted=off browser=firefox trigger=periodic period=60s'
-REPORT_CUT='2026-11-25T03:09:04.000000Z  WARN [audio-health] t=14m32s room=22 side=lawyer peer=22-17-b0 other=- mic=cut hearing=- | - | mic_cut=2350ms/14 mic_speech=31s mic_quiet_p10=-58dB | nc=on eq=on share=off muted=off browser=firefox trigger=dropout period=12s'
-EVENT_MUTED='2026-11-25T03:09:04.000000Z  WARN [audio-health] EVENT t=14m32s room=22 side=lawyer peer=22-17-b0 event=mic-track-muted'
-EVENT_UNMUTED='2026-11-25T03:09:09.000000Z  INFO [audio-health] EVENT t=14m37s room=22 side=lawyer peer=22-17-b0 event=mic-track-unmuted gap_ms=5100'
+PEER_A="22-17-0000-1111-2222-3333-4444b0aa1111"
+PEER_B="22-17-0000-1111-2222-3333-44449c1e77ab"
+REPORT_EMPTY='2026-11-25T03:04:31.635563Z  INFO [audio-health] t=9m59s room=22 side=lawyer peer=b0aa1111 other=- mic=ok hearing=- | - | mic_cut=- mic_quiet_p10=- | nc=on eq=on share=off muted=off browser=firefox trigger=periodic period=60s'
+REPORT_FULL='2026-11-25T03:08:31.000000Z  INFO [audio-health] t=13m59s room=22 side=lawyer peer=b0aa1111 other=9c1e77ab mic=ok hearing=ok | loss=0.0% uplink_loss=0.0% concealed=0.3% rtt=40ms glitch=0ms path=direct | mic_cut=- mic_speech=31s mic_quiet_p10=-58dB | nc=on eq=on share=on muted=off browser=firefox trigger=periodic period=60s'
+REPORT_CUT='2026-11-25T03:09:04.000000Z  WARN [audio-health] t=14m32s room=22 side=lawyer peer=b0aa1111 other=- mic=cut hearing=- | - | mic_cut=2350ms/14 mic_speech=31s mic_quiet_p10=-58dB | nc=on eq=on share=off muted=off browser=firefox trigger=dropout period=12s'
+EVENT_MUTED='2026-11-25T03:09:04.000000Z  WARN [audio-health] EVENT t=14m32s room=22 side=lawyer peer=b0aa1111 event=mic-track-muted'
+EVENT_UNMUTED='2026-11-25T03:09:09.000000Z  INFO [audio-health] EVENT t=14m37s room=22 side=lawyer peer=b0aa1111 event=mic-track-unmuted gap_ms=5100'
 JOIN_LAWYER="2026-11-25T03:02:14.000000Z  INFO [presence] session registered peer_id=\"$PEER_A\" room_id=\"22\" user_count=1 is_new_peer=true is_admin=true"
 JOIN_CLIENT="2026-11-25T03:07:02.000000Z  INFO [presence] session registered peer_id=\"$PEER_B\" room_id=\"22\" user_count=2 is_new_peer=true is_admin=true"
-REPORT_CLIENT='2026-11-25T03:08:32.000000Z  INFO [audio-health] t=1m30s room=22 side=client peer=9c1e77ab other=22-17-b0 mic=ok hearing=ok | loss=0.0% rtt=42ms path=direct | mic_cut=- mic_quiet_p10=- | nc=on eq=on share=off muted=off browser=firefox trigger=periodic period=60s'
+REPORT_CLIENT='2026-11-25T03:08:32.000000Z  INFO [audio-health] t=1m30s room=22 side=client peer=9c1e77ab other=b0aa1111 mic=ok hearing=ok | loss=0.0% rtt=42ms path=direct | mic_cut=- mic_quiet_p10=- | nc=on eq=on share=off muted=off browser=firefox trigger=periodic period=60s'
 LEAVE_CLIENT="2026-11-25T03:10:20.000000Z  INFO [presence] session unregistered peer_id=\"$PEER_B\" room_id=\"22\" display_name=\"Atty Juan Cruz\" user_count=1 was_host=false"
 SUMMARY_LINE='2026-11-25T03:10:20.000000Z  INFO [audio-health] SUMMARY room=22 side=client peer=9c1e77ab call=48m12s | reports=48 bad_reports=6 | mic_cut_total=19.4s/97 network_loss=0 glitch_no_loss=0 | warn_events=mic-track-muted:2 dropped_events=0 | worst=t26m(mic) | nc=on'
 TIME_WARN='2026-11-25T03:20:00.000000Z  INFO [session] approaching time limit — warning participants room_id="22"'
 TIME_END='2026-11-25T03:21:00.000000Z  INFO [session] time limit reached — ending session room_id="22"'
-ROOM_FULL="2026-11-25T03:21:00.000000Z  WARN [presence] registration rejected: room full peer_id=\"7b1d8004-aaaa-bbbb\" room_id=\"22\""
-JOIN_REFUSED="2026-11-25T03:21:01.000000Z  WARN [presence] join refused: socket was never admitted peer_id=\"7b1d8004-aaaa-bbbb\" room_id=\"22\" user_id=41"
-REAPED="2026-11-25T03:21:02.000000Z  WARN [presence] reaped stale peer with a closed socket peer_id=\"7b1d8004-aaaa-bbbb\" room_id=\"22\""
+ROOM_FULL="2026-11-25T03:21:00.000000Z  WARN [presence] registration rejected: room full peer_id=\"22-17-aaaa-7b1d8004\" room_id=\"22\""
+JOIN_REFUSED="2026-11-25T03:21:01.000000Z  WARN [presence] join refused: socket was never admitted peer_id=\"22-17-aaaa-7b1d8004\" room_id=\"22\" user_id=41"
+REAPED="2026-11-25T03:21:02.000000Z  WARN [presence] reaped stale peer with a closed socket peer_id=\"22-17-aaaa-7b1d8004\" room_id=\"22\""
 FULL_SAMPLE="$(printf '%s\n' "$JOIN_LAWYER" "$REPORT_EMPTY" "$JOIN_CLIENT" "$REPORT_FULL" "$REPORT_CLIENT" "$REPORT_CUT" "$EVENT_MUTED" "$EVENT_UNMUTED" "$LEAVE_CLIENT" "$SUMMARY_LINE" "$TIME_WARN" "$TIME_END" "$ROOM_FULL" "$JOIN_REFUSED" "$REAPED")"
 
 fmt() { printf '%s\n' "$@" | TZ=Asia/Manila bash "$SCRIPT" format; }
@@ -118,7 +118,7 @@ t_format_shows_local_time() {
 
 t_format_join_and_leave_show_role_and_short_peer() {
   local out; out="$(fmt "$JOIN_LAWYER" "$LEAVE_CLIENT")"
-  grep -qE "▶ lawyer +22-17-b0 +joined" <<<"$out" || fail "$out"
+  grep -qE "▶ lawyer +b0aa1111 +joined" <<<"$out" || fail "$out"
   grep -qE "◀ client +9c1e77ab +left" <<<"$out" || fail "$out"
 }
 
@@ -152,7 +152,7 @@ t_format_time_limit_lines() {
 
 t_format_events_and_summary() {
   local out; out="$(fmt "$EVENT_MUTED" "$EVENT_UNMUTED" "$SUMMARY_LINE")"
-  grep -qE "! lawyer +22-17-b0 +mic-track-muted" <<<"$out" || fail "$out"
+  grep -qE "! lawyer +b0aa1111 +mic-track-muted" <<<"$out" || fail "$out"
   grep -q "mic-track-unmuted  gap 5.1s" <<<"$out" || fail "$out"
   grep -qE "■ client +9c1e77ab +SUMMARY call 48m12" <<<"$out" || fail "$out"
   grep -q "worst t26m(mic)" <<<"$out" || fail "$out"
@@ -163,7 +163,7 @@ t_format_reregistration_says_reconnected_and_zero_cut_is_hidden() {
   local zero="${REPORT_EMPTY/mic_cut=-/mic_cut=0ms\/0}"
   local out; out="$(fmt "$JOIN_LAWYER" "$again" "$zero")"
   [[ "$(grep -c "joined" <<<"$out")" -eq 1 ]] || fail "$out"
-  grep -qE "▶ lawyer +22-17-b0 +reconnected" <<<"$out" || fail "$out"
+  grep -qE "▶ lawyer +b0aa1111 +reconnected" <<<"$out" || fail "$out"
   ! grep -q "0.0s/0" <<<"$out" || fail "printed an empty cut: $out"
 }
 
@@ -235,7 +235,7 @@ t_rejects_a_room_id_with_shell_characters() {
 }
 
 REGISTER_REQ="2026-11-25T03:07:01.000000Z  INFO [presence] register session request peer_id=\"$PEER_B\" room_id=\"22\" display_name=\"Atty Juan Cruz\""
-CONN_LINE='2026-11-25T03:08:40.000000Z  WARN [conn] t=1m38s room=22 side=client peer=9c1e77ab browser=chrome/131 signaling=open turn=yes trigger=change | other=22-17-b0 state=connecting ice=checking path=- verdict=connecting pair=- cand=h1s1p0r1m0/- audio=none video=none vcodec=- vdec=- dials=1 offer=ours'
+CONN_LINE='2026-11-25T03:08:40.000000Z  WARN [conn] t=1m38s room=22 side=client peer=9c1e77ab browser=chrome/131 signaling=open turn=yes trigger=change | other=b0aa1111 state=connecting ice=checking path=- verdict=connecting pair=- cand=h1s1p0r1m0/- audio=none video=none vcodec=- vdec=- dials=1 offer=ours'
 OTHER_ROOM_CONN='2026-11-25T03:08:41.000000Z  INFO [conn] t=0m05s room=220 side=client peer=x browser=chrome/131 signaling=open turn=yes trigger=change | other=-'
 
 t_raw_keeps_display_name_and_full_peer_id() {

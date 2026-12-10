@@ -179,6 +179,34 @@ describe("connectionReporter", () => {
     r.stop();
   });
 
+  it("sends vplay=blank only after it holds 2 ticks and carries qlim/vfps/vfreeze/drops", () => {
+    const { sent, r, set } = setup({ signaling: "open", links: [link({ vplay: "ok", qlim: "none", vfps: 24, vfreeze: 0, drops: 0 })] });
+    jest.advanceTimersByTime(6_000);
+    expect(sent).toHaveLength(1);
+    set({ signaling: "open", links: [link({ vplay: "blank", qlim: "none", vfps: 24, vfreeze: 0, drops: 0 })] });
+    jest.advanceTimersByTime(3_000);
+    // One tick of blank does not fire yet; a second tick does.
+    set({ signaling: "open", links: [link({ vplay: "blank", qlim: "bandwidth", vfps: 12, vfreeze: 1, drops: 2 })] });
+    jest.advanceTimersByTime(12_000);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({
+      trigger: "change",
+      links: [{ vplay: "blank", qlim: "bandwidth", vfps: 12, vfreeze: 1, drops: 2 }],
+    });
+    r.stop();
+  });
+
+  it("qlim changes alone do not trigger a change report", () => {
+    const { sent, r, set } = setup({ signaling: "open", links: [link({ qlim: "none" })] });
+    jest.advanceTimersByTime(6_000);
+    expect(sent).toHaveLength(1);
+    set({ signaling: "open", links: [link({ qlim: "bandwidth" })] });
+    jest.advanceTimersByTime(30_000);
+    expect(sent).toHaveLength(1);
+    r.stop();
+    expect(sent[1]).toMatchObject({ trigger: "leave", links: [{ qlim: "bandwidth" }] });
+  });
+
   it("candidate-count changes alone do not", () => {
     const { sent, r, set } = setup({ signaling: "open", links: [link()] });
     jest.advanceTimersByTime(6_000);

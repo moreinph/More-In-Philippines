@@ -6,6 +6,8 @@ import { showAlert } from "../../Utils/AlertContext";
 /** `GET /api/host/organization/roster`. `member_count` is what the last publish listed. */
 interface HostGroupRosterResponse {
   current_member_count: number;
+  /** Absent from servers older than the roster cap notice. */
+  listed_member_count?: number;
   last_event_id: string | null;
   last_published_at: string | null;
   member_count: number;
@@ -19,8 +21,9 @@ const members = (n: number) => `${n} member${n === 1 ? "" : "s"}`;
  * of this Host's non-deactivated staff and lawyers (clients excluded), published as discovery/
  * membership metadata for a future MLS-based host-group chat feature (not built yet; this
  * panel only covers the roster). Membership is derived automatically from Postgres -- there is
- * nothing to add/remove here. Republishing also happens automatically on lawyer approval,
- * paralegal invite redemption, and deactivation/reactivation -- the "Republish now"
+ * nothing to add/remove here. Republishing also happens automatically, debounced to once a
+ * minute, on lawyer approval or claim, paralegal invite redemption, and
+ * deactivation/reactivation -- the "Republish now"
  * button here is a manual backfill/force-refresh, not the primary mechanism.
  */
 function HostGroupRosterPanel() {
@@ -62,8 +65,8 @@ function HostGroupRosterPanel() {
       </Typography>
       <Typography variant="body2" color="text.secondary">
         Your staff and lawyers (not clients), published to Nostr and signed by this Host. It updates
-        by itself when a lawyer is approved, a paralegal joins, or an account is deactivated or
-        reactivated, so Republish is only for forcing a refresh.
+        by itself within about a minute when a lawyer is approved, a paralegal joins, or an account
+        is deactivated or reactivated, so Republish is only for forcing a refresh.
       </Typography>
 
       {loading && <CircularProgress size={20} />}
@@ -81,6 +84,12 @@ function HostGroupRosterPanel() {
                 : "never published"}
             </Typography>
           </Box>
+          {data.listed_member_count !== undefined && data.listed_member_count < data.current_member_count && (
+            <Typography variant="body2" color="warning.main">
+              The roster lists {data.listed_member_count.toLocaleString("en-US")} of{" "}
+              {data.current_member_count.toLocaleString("en-US")} members.
+            </Typography>
+          )}
           {data.last_published_at && data.member_count !== data.current_member_count && (
             <Typography variant="body2" color="text.secondary">
               The last publish listed {members(data.member_count)}.

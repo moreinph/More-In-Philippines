@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            u.id AS user_id,\n            COALESCE(\n                (SELECT NULLIF(btrim(verified_name), '') FROM lawyer_profiles\n                 WHERE user_id = u.id),\n                (SELECT full_name FROM affidavit_screening_submissions\n                 WHERE lawyer_id = u.id ORDER BY created_at DESC LIMIT 1),\n                (SELECT full_name FROM admin_persona_profiles\n                 WHERE user_id = u.id ORDER BY id DESC LIMIT 1),\n                u.npub\n            ) AS \"full_name!\",\n            (SELECT id FROM affidavit_screening_submissions\n             WHERE lawyer_id = u.id ORDER BY created_at DESC LIMIT 1) AS submission_id\n        FROM users u\n        WHERE u.npub = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "full_name!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "submission_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "2246c73174622741e68cf5e07fbe340c85831b019ced34088eca9c398e9f8e46"
+}

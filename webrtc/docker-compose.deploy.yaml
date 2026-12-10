@@ -208,6 +208,9 @@ services:
       EVIDENCE_SERVICE_NSEC_PREV: ${EVIDENCE_SERVICE_NSEC_PREV:-}
       # Never rotate without re-keying stored roll-number hashes. Unset disables account linking.
       ROLL_NUMBER_HMAC_KEY: ${ROLL_NUMBER_HMAC_KEY:-}
+      # Rotating kills every unclaimed lawyer claim code. Unset disables bulk lawyer accounts.
+      CLAIM_CODE_HMAC_KEY: ${CLAIM_CODE_HMAC_KEY:-}
+      CLAIM_CODE_TTL_DAYS: ${CLAIM_CODE_TTL_DAYS:-}
       # "false"/"0" refuses the old web lawyer signup endpoints with 410 (VD does it now); unset = on.
       WEB_LAWYER_SIGNUP: ${WEB_LAWYER_SIGNUP:-}
       # Checks a lawyer's static on-chain address is for this network (database_admin.rs).

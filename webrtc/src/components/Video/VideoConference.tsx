@@ -133,7 +133,7 @@ import { startDspCutMonitor } from "../Utils/dspCutMonitor";
 import { createAudioEventTracker, type AudioEventKind, type AudioEventData } from "./audioEventTracker";
 import { createAudioHealthReporter, type AudioHealthReporter } from "./audioHealthReporter";
 import { createConnectionReporter, type ConnSnapshot, type LinkReport } from "./connectionReporter";
-import { mediaFlowFromReport, type FlowBaseline, type MediaFlow } from "../Utils/mediaFlow";
+import { mediaFlowFromReport, videoPlaybackOf, type FlowBaseline, type MediaFlow } from "../Utils/mediaFlow";
 import VideoDiagPanel from "./VideoDiagPanel";
 import { useDiagPanelToggle } from "./videoDiagVisibility";
 import { createSignalPacer, type SignalPacer } from "../Utils/signalPacer";
@@ -4991,7 +4991,12 @@ const buildDspChainSafe = async (
             video: pc ? flow?.video ?? "unknown" : "none",
             vcodec: pc ? flow?.vcodec ?? "-" : "-",
             vdec: pc ? flow?.vdec ?? "-" : "-",
+            vfps: pc ? flow?.vfps ?? null : null,
+            vfreeze: pc ? flow?.vfreeze ?? null : null,
+            qlim: pc ? flow?.qlim ?? "-" : "-",
+            vplay: pc ? videoPlaybackOf(videoRefs.current?.[id], flow?.video ?? "unknown") : "-",
             dials: summaries.get(id)?.dialAttempts ?? 0,
+            drops: summaries.get(id)?.iceDrops ?? 0,
             offer: weOwnTheOffer(myId, id) ? "ours" : "theirs",
             verdict: diag.verdict,
             pair: diag.pair ? `${diag.pair.local}/${diag.pair.remote}/${diag.pair.protocol}` : null,

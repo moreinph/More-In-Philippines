@@ -46,6 +46,9 @@ services:
       AUTODRAFTER_SECRET: ${AUTODRAFTER_SECRET} # Required for /api/badge lawyer attestation signing
       CHAT_ENCRYPTION_KEY: ${CHAT_ENCRYPTION_KEY} # 32-byte (64-hex) key for chat message encryption-at-rest
       PROBONO_CODE_HMAC_KEY: ${PROBONO_CODE_HMAC_KEY:-} # 64-hex; empty disables issuing (503), the Postman pro bono legs need it set
+      # 64-hex each; empty turns bulk lawyer accounts off (503), and the invites leg needs both set.
+      CLAIM_CODE_HMAC_KEY: ${CLAIM_CODE_HMAC_KEY:-}
+      ROLL_NUMBER_HMAC_KEY: ${ROLL_NUMBER_HMAC_KEY:-}
       # Chat-attachment lifecycle sweeper (services/attachment_lifecycle.rs, AD-101 Phase 6).
       # Unset in real .env so a deployment keeps the 7-day / 182-day defaults; a local manual
       # run can lower these to exercise a full withdraw -> restore -> erase cycle in one
@@ -118,6 +121,8 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       AUTODRAFTER_SECRET: ${AUTODRAFTER_SECRET}
       PROBONO_CODE_HMAC_KEY: ${PROBONO_CODE_HMAC_KEY:-}
+      CLAIM_CODE_HMAC_KEY: ${CLAIM_CODE_HMAC_KEY:-}
+      ROLL_NUMBER_HMAC_KEY: ${ROLL_NUMBER_HMAC_KEY:-}
 
   # 3. Newman Testing Service (New)
   newman:

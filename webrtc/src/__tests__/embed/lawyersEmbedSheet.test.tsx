@@ -40,7 +40,7 @@ jest.mock("nostr-tools", () => ({
 const lawyer = METRO_MANILA_LAWYERS[0];
 
 async function renderAt(path: string) {
-  (api as unknown as { get: jest.Mock }).get.mockResolvedValue({ status: 200, data: [{ id: Number(lawyer.id), npub: lawyer.npub }] });
+  (api as unknown as { get: jest.Mock }).get.mockResolvedValue({ status: 200, data: { items: [{ id: Number(lawyer.id), npub: lawyer.npub }], total: 1 } });
   render(
     <MemoryRouter initialEntries={[path]}>
       <LawyersPage />

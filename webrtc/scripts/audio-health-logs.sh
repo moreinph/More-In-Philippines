@@ -32,13 +32,15 @@ RAW_PATTERN="$PATTERN|\\[presence\\] register session request"
 
 # One short line per report, in local time; display names and full session ids are removed
 # from every line first, including lines it does not recognise and passes through.
-FORMAT_AWK='function short(s,   out, m, pre, id) {
+FORMAT_AWK='function short(s,   out, m, pre, id, len, val) {
   out = ""
   while (match(s, /peer_id(=|":)"[^"]*"/)) {
     m = substr(s, RSTART, RLENGTH)
     pre = m; sub(/"[^"]*"$/, "", pre)
     id = m; sub(/^peer_id(=|":)"/, "", id); sub(/"$/, "", id)
-    out = out substr(s, 1, RSTART - 1) pre "\"" substr(id, 1, 8) "\""
+    if (id == "" || index(id, "npub1") > 0 || id !~ /^[A-Za-z0-9-]+$/) val = "?"
+    else { len = length(id); val = (len > 8 ? substr(id, len - 7) : id) }
+    out = out substr(s, 1, RSTART - 1) pre "\"" val "\""
     s = substr(s, RSTART + RLENGTH)
   }
   return out s

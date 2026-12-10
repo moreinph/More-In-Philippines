@@ -78,7 +78,7 @@ Nostr clients (Damus, Amethyst, etc.):
 
 | Var | Purpose |
 |---|---|
-| `HOST_BADGE_RELAYS` | Optional, comma-separated relay URLs added on top of the shared default relays (`moreinlaw_kernel::params::DEFAULT_RELAYS`), which are always used and which the frontend also reads. Exact URLs, no trailing slash. |
+| `HOST_BADGE_RELAYS` | Optional, comma-separated relay URLs added on top of the shared default relays (`moreinlaw_kernel::params::DEFAULT_RELAYS`), which the frontend also reads. Exact URLs, no trailing slash. Badges always go to the core relays in `relay_policy.rs` first, then backups, then relays the table doesn't list; candidate and skip entries are never published to, even when listed here. |
 | `HOST_BADGE_NAME` | Badge display name, e.g. `"Certified MoreInLawyer"`. |
 | `HOST_BADGE_DESCRIPTION` | Short description shown alongside the badge. |
 | `HOST_BADGE_IMAGE_URL` / `HOST_BADGE_THUMB_URL` | Public URLs to `webrtc/public/badges/badge.png` (1024×1024) and `badge-thumb.png` (254×254). |
@@ -116,7 +116,7 @@ You do **not** need `AUTODRAFTER_SECRET`; leave it unset.
 | `HOST_API_URL` *(optional)* | Where clients reach your API. Default: `HOST_ORG_URL` + `/backend`, which is how the shipped Caddy config routes it. No trailing slash. |
 | `HOST_ORG_GEOHASH` *(optional)* | 1 to 12 geohash characters, so the app can sort "nearest organizations". |
 | `LOGIN_REQUIRE_SERVER_TAG` *(optional, default off)* | `true` refuses a login whose signed event has no `["server", <origin>]` tag, or whose tag names another origin than `HOST_ORG_URL`. While off, nothing is compared and `HOST_ORG_URL` is not checked at login. Needs an `HOST_ORG_URL` that Publish registration accepts (https origin, no path, no trailing slash) (the server will not start without it) and every app build to sign the tag, including the MoreInLaw - Offline bridge login, so it is switched on last. |
-| `HOST_BADGE_RELAYS` | Optional. The registration is always published to the shared default relays plus these; it lists the defaults first, then these while room remains, at most 10 (`MAX_RELAYS`). Every instance reads the defaults, so a Host and the maintainer always meet: on 2026-10-23 a directory entry was found on `nos.lol` only, from lists that did not overlap. |
+| `HOST_BADGE_RELAYS` | Optional. The registration is always published to the shared default relays plus these; it lists these first, then the defaults while room remains, at most 10 (`MAX_RELAYS`). Relays we don't publish badges to (the `candidate` and `skip` tiers in `relay_policy.rs`) are neither listed nor published to. Every instance reads the defaults, so a Host and the maintainer always meet: on 2026-10-23 a directory entry was found on `nos.lol` only, from lists that did not overlap. |
 
 `HOST_ORG_SLUG`, `HOST_ORG_NAME` and `HOST_ORG_URL` are required together.
 

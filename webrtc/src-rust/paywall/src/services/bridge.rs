@@ -392,6 +392,9 @@ pub enum SwapState {
     Expired,
     /// Held BTC given back (the lawyer's node never took the XBT payment).
     Aborted,
+    /// Held BTC given back after the payment to the lawyer failed (e.g. their invoice was
+    /// cancelled).
+    Failed,
     Other(String),
 }
 
@@ -405,6 +408,7 @@ pub fn parse_swap(v: &Value) -> SwapState {
         },
         "expired" => SwapState::Expired,
         "aborted" => SwapState::Aborted,
+        "failed" => SwapState::Failed,
         other => SwapState::Other(other.to_string()),
     }
 }
@@ -619,15 +623,26 @@ impl RecvNodeClient {
         ))
     }
 
-    /// The Wallet tab's Test: proves the address, certificate pin and key work without making
-    /// an invoice. A random hash is never found, so "unable to locate invoice" means the node
-    /// accepted the key. A key that can also read channel balances could spend, so it is refused:
-    /// MoreInLaw must only ever be able to make and read invoices.
-    pub async fn check_key(&self) -> Result<(), BridgeError> {
+    /// Whether the node answers and accepts the key, without making an invoice. A random hash
+    /// is never found, so "unable to locate invoice" means the node is up and took the key.
+    /// Any other error (`RECV_UNREACHABLE`, `RECV_ERROR`, `RECV_BAD_REPLY`) is returned as is.
+    pub async fn ping(&self) -> Result<(), BridgeError> {
         let hash = hex::encode(rand::random::<[u8; 32]>());
         match self.lookup(&hash).await {
-            Ok(_) => {}
-            Err(e) if e.code == "RECV_ERROR" && e.message.contains("unable to locate invoice") => {}
+            Ok(_) => Ok(()),
+            Err(e) if e.code == "RECV_ERROR" && e.message.contains("unable to locate invoice") => {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The Wallet tab's Test: proves the address, certificate pin and key work (`ping`). A key
+    /// that can also read channel balances could spend, so it is refused: MoreInLaw must only
+    /// ever be able to make and read invoices.
+    pub async fn check_key(&self) -> Result<(), BridgeError> {
+        match self.ping().await {
+            Ok(()) => {}
             Err(e) if e.code == "RECV_ERROR" => {
                 return Err(BridgeError::new(
                     "RECV_KEY_REFUSED",
@@ -865,6 +880,7 @@ mod tests {
         assert_eq!(parse_swap(&json!({"state":"offered"})), SwapState::Offered);
         assert_eq!(parse_swap(&json!({"state":"funded"})), SwapState::Funded);
         assert_eq!(parse_swap(&json!({"state":"expired"})), SwapState::Expired);
+        assert_eq!(parse_swap(&json!({"state":"failed"})), SwapState::Failed);
         assert_eq!(
             parse_swap(&json!({"state":"aborted", "preimage":""})),
             SwapState::Aborted

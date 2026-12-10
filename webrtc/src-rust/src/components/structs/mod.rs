@@ -11,6 +11,7 @@ pub mod host_group_roster;
 pub mod host_identity;
 pub mod host_org_directory;
 pub mod host_organizations;
+pub mod lawyer_batches;
 pub mod matters;
 pub mod notifications;
 pub mod org_federation;

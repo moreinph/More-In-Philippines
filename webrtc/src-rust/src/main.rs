@@ -81,6 +81,11 @@ use crate::components::api::admin_claim::{
     admin_claim_status, redeem_admin_claim, AdminClaimConfig,
 };
 use crate::components::api::bug_testing::simulate_server_error;
+use crate::components::api::lawyer_batches::{
+    add_accounts, create_batch, export_accounts, list_accounts as list_lawyer_batch_accounts,
+    list_batches, outbox_counts, reissue_accounts, revoke_account,
+};
+use crate::components::api::lawyer_claim::claim_lawyer_account;
 use crate::components::api::tab_permissions::{
     get_my_tab_permissions, get_tab_permissions, update_tab_permissions,
 };
@@ -163,6 +168,7 @@ use crate::components::services::lawyer_renewal::start_lawyer_renewal_worker;
 use crate::components::services::lawyer_verification_worker::start_lawyer_verification_worker;
 use crate::components::services::nostr_badge_outbox::start_nostr_badge_outbox_worker;
 use crate::components::services::nostr_keys::maintainer_secret_state;
+use crate::components::services::nostr_roster::start_roster_debounce_worker;
 use crate::components::services::org_federation::start_federation_worker;
 use crate::components::services::screening_retention::start_screening_retention_worker;
 use crate::components::services::session_document_lifecycle::start_session_document_lifecycle_worker;
@@ -324,6 +330,8 @@ async fn main() -> std::io::Result<()> {
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     components::services::roll_number::init()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    components::services::claim_code::init()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     // Pro bono code HMAC key. Unset only disables issuing new codes; a set-but-malformed
     // value fails the boot.
     let probono_key = ProbonoCodeKey(
@@ -409,6 +417,7 @@ async fn main() -> std::io::Result<()> {
     // unconditionally -- resolves whether HOST_OPERATOR_NSEC is configured
     // per attempt and reverts to `pending` (no wasted attempts) when they aren't.
     start_nostr_badge_outbox_worker(pool.clone());
+    start_roster_debounce_worker(pool.clone());
 
     // Keeps the organization registry current: reads Host applications from the relays and
     // proves their addresses. Maintainer instance only.
@@ -819,6 +828,19 @@ async fn main() -> std::io::Result<()> {
                             .route("", web::get().to(list_invites))
                             .route("/{id}/revoke", web::post().to(revoke_invite)),
                     )
+                    .service(
+                        web::scope("/host/lawyer_batches")
+                            .wrap(from_fn(require_super_admin_role))
+                            .wrap(from_fn(bearer_auth_middleware))
+                            .route("", web::post().to(create_batch))
+                            .route("", web::get().to(list_batches))
+                            .route("/outbox", web::get().to(outbox_counts))
+                            .route("/accounts", web::get().to(list_lawyer_batch_accounts))
+                            .route("/accounts/export", web::get().to(export_accounts))
+                            .route("/accounts/reissue", web::post().to(reissue_accounts))
+                            .route("/accounts/{id}/revoke", web::post().to(revoke_account))
+                            .route("/{id}/accounts", web::post().to(add_accounts)),
+                    )
                     // Super Admin — Account administration (Tech Admin + Paralegal roster,
                     // deactivate/reactivate/delete). Role-agnostic sibling of the invite
                     // scope above -- same guard, same privilege-delegation rationale.
@@ -1211,6 +1233,15 @@ async fn main() -> std::io::Result<()> {
                                 move |req, next| l.clone().handle(req, next)
                             }))
                             .route("", web::post().to(verify_id)),
+                    )
+                    // Shares /idp_verify's limiter: both decode an uploaded IBP card and call IBP.
+                    .service(
+                        web::scope("/lawyer_claim")
+                            .wrap(from_fn({
+                                let l = idp_verify_limiter.clone();
+                                move |req, next| l.clone().handle(req, next)
+                            }))
+                            .route("", web::post().to(claim_lawyer_account)),
                     )
                     // NOTE: the standalone `POST /api/badge` attestation-signing route
                     // was removed. It was an open oracle; badge issuance is now driven

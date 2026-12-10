@@ -203,11 +203,20 @@ helper.
 **Membership was narrowed to staff/lawyers-only 2026-09-25** (originally every non-deactivated
 account, any role) — a future host-group chat was never meant to include clients, and including
 them churned the roster on every client signup for no benefit. Republishing is now **also**
-automatic (`nostr_roster::sync_host_group_roster()`, fire-and-forget), triggered from the same
-account-lifecycle chokepoints that already issue badges (lawyer approval, paralegal invite
-redemption) plus deactivation/reactivation — the only places staff/lawyer membership actually
-changes. The admin-triggered `POST /host/organization/roster/republish` endpoint still
-exists as a manual backfill/force-refresh, not the primary mechanism anymore.
+automatic, triggered from the same account-lifecycle chokepoints that already issue badges
+(lawyer approval and claim, paralegal invite redemption) plus deactivation/reactivation — the
+only places staff/lawyer membership actually changes. Since migration 143 those chokepoints only
+call `nostr_roster::mark_roster_dirty()` (sets `host_group_roster_state.dirty_since`); a worker
+publishes at most once every `ROSTER_DEBOUNCE_SECS` (default 60) while the roster is dirty, so a
+bulk claim wave costs one publish a minute instead of one full roster per lawyer. The
+admin-triggered `POST /host/organization/roster/republish` endpoint still publishes immediately,
+as a manual backfill/force-refresh.
+
+**Size cap.** `moreinlaw-kernel` 0.5.1 `build_roster` keeps only the first `MAX_ROSTER_MEMBERS`
+(10,000) members, silently. The Host panel shows "The roster lists 10,000 of N members." when
+the count is over it (`listed_member_count` in `GET /api/host/organization/roster`). A full
+roster is about 700 KB, over snort.social's 512 KB NIP-11 limit; splitting the roster changes a
+protocol shared with other readers and is a separate kernel task.
 
 > **Collision noted in the original audit — now moot.** The 2026-07-28 audit flagged an
 > experimental `VideoConference2.tsx` WebRTC-signaling path that also (mis)used kind 30000,

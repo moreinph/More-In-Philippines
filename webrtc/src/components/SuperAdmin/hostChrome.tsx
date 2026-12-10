@@ -76,6 +76,18 @@ export function HostPageHeader({
 }
 
 /** Serif label, a rule filling the gap, then optional metadata hard right. */
+/**
+ * Ultrawide and 4K screens at 100% OS scaling render the dashboard at laptop size in a sea of
+ * empty space, so the content area is zoomed instead. `zoom`, not `transform: scale`, so layout,
+ * hit-testing and the 1800/1180 width caps all scale with it. Dialogs and menus portal outside
+ * this box and keep their normal size. Only at 1dppx: a 4K screen at the usual 150% OS scaling
+ * already reports 2560px at 1.5dppx, and zooming it again would double the enlargement.
+ */
+export const WIDE_SCREEN_ZOOM = {
+  "@media (min-width: 2560px) and (max-resolution: 1dppx)": { zoom: 1.25 },
+  "@media (min-width: 3200px) and (max-resolution: 1dppx)": { zoom: 1.5 },
+} as const;
+
 export function SectionRule({ label, right }: { label: string; right?: React.ReactNode }) {
   return (
     <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 1.5, mt: 4 }}>

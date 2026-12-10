@@ -149,6 +149,9 @@ jest.mock('../../components/Utils/practiceAreas', () => ({
 
 const mockedApi = api as unknown as { get: jest.Mock };
 
+/** `/db_api/lawyers` answers one page once the Dashboard sends `limit`. */
+const lawyerPage = (rows: unknown[], total = rows.length) => ({ data: { items: rows, total, areas: [] } });
+
 const openFilter = async () => {
   fireEvent.click(await screen.findByRole('button', { name: /^Filter/ }));
   await screen.findByRole('radiogroup', { name: 'Practice area' });
@@ -170,7 +173,7 @@ describe('Client home dashboard', () => {
         return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
       }
       if (url === '/db_api/lawyers') {
-        return Promise.resolve({ data: FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub })) });
+        return Promise.resolve(lawyerPage(FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub }))));
       }
       if (url === '/db_api/my_client_bookings') {
         return Promise.resolve({ data: [] });
@@ -208,11 +211,11 @@ describe('Client home dashboard', () => {
         return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
       }
       if (url === '/db_api/lawyers') {
-        return Promise.resolve({
-          data: FIXTURE_LAWYERS.map((l) =>
+        return Promise.resolve(lawyerPage(
+          FIXTURE_LAWYERS.map((l) =>
             l.id === 4 ? { id: l.id, npub: l.npub, verified_name: 'Roberto J. Legal' } : { id: l.id, npub: l.npub },
           ),
-        });
+        ));
       }
       if (url === '/db_api/my_client_bookings') {
         return Promise.resolve({ data: [] });
@@ -282,7 +285,7 @@ describe('Client home dashboard', () => {
   it('shows an empty state when no lawyers are returned', async () => {
     mockedApi.get.mockImplementation((url: string) => {
       if (url === '/db_api/user') return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
-      if (url === '/db_api/lawyers') return Promise.resolve({ data: [] });
+      if (url === '/db_api/lawyers') return Promise.resolve(lawyerPage([]));
       return Promise.reject(new Error(`unexpected url: ${url}`));
     });
 
@@ -311,7 +314,7 @@ describe('Client home dashboard', () => {
     // stores, so the request carries 'Litigation', not 'litigation'.
     await waitFor(() => {
       expect(mockedApi.get).toHaveBeenCalledWith('/db_api/lawyers', {
-        params: { specialization: 'Litigation' },
+        params: { specialization: 'Litigation', limit: 50, offset: 0 },
       });
     });
   });
@@ -322,7 +325,7 @@ describe('Client home dashboard', () => {
         return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
       }
       if (url === '/db_api/lawyers') {
-        return Promise.resolve({ data: FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub })) });
+        return Promise.resolve(lawyerPage(FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub }))));
       }
       if (url === '/db_api/my_client_bookings') {
         const now = Date.now();
@@ -360,7 +363,7 @@ describe('Client home dashboard', () => {
         return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
       }
       if (url === '/db_api/lawyers') {
-        return Promise.resolve({ data: FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub })) });
+        return Promise.resolve(lawyerPage(FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub }))));
       }
       if (url === '/db_api/my_client_bookings') {
         return Promise.resolve({
@@ -414,7 +417,7 @@ describe('Client home dashboard', () => {
         return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
       }
       if (url === '/db_api/lawyers') {
-        return Promise.resolve({ data: FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub })) });
+        return Promise.resolve(lawyerPage(FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub }))));
       }
       if (url === '/db_api/my_client_bookings') {
         // Five upcoming, each an hour further out than the last.
@@ -451,6 +454,36 @@ describe('Client home dashboard', () => {
   });
 
   describe('browsing the roster', () => {
+    it('loads the roster 50 lawyers at a time and fetches the next 50 on Load more', async () => {
+      mockedApi.get.mockImplementation((url: string, cfg?: { params?: { offset?: number } }) => {
+        if (url === '/db_api/user') return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
+        if (url === '/db_api/lawyers') {
+          const offset = cfg?.params?.offset ?? 0;
+          return Promise.resolve(lawyerPage(manyLawyers(60).slice(offset, offset + 50), 60));
+        }
+        if (url === '/db_api/my_client_bookings') return Promise.resolve({ data: [] });
+        return Promise.reject(new Error(`unexpected url: ${url}`));
+      });
+      renderHome();
+      expect(await screen.findByText('50 of 60 attorneys')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Load more lawyers' }));
+      await waitFor(() =>
+        expect(mockedApi.get).toHaveBeenCalledWith('/db_api/lawyers', { params: { limit: 50, offset: 50 } }),
+      );
+      expect(await screen.findByText('60 attorneys')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Load more lawyers' })).not.toBeInTheDocument();
+    });
+
+    it('asks the server for a name the loaded pages may not hold', async () => {
+      renderHome();
+      await screen.findByTestId('lawyer-roster');
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search lawyers' }), { target: { value: 'james' } });
+      await waitFor(() =>
+        expect(mockedApi.get).toHaveBeenCalledWith('/db_api/lawyers', { params: { limit: 50, offset: 0, q: 'james' } }),
+      );
+    });
+
     it('narrows the roster to lawyers whose name matches the search', async () => {
       renderHome();
       const roster = await screen.findByTestId('lawyer-roster');
@@ -505,7 +538,7 @@ describe('Client home dashboard', () => {
       expect(screen.queryByTestId('active-filters')).not.toBeInTheDocument();
       expect(await screen.findByRole('button', { name: 'Filter' })).toBeInTheDocument();
       await waitFor(() => {
-        expect(mockedApi.get).toHaveBeenLastCalledWith('/db_api/lawyers', { params: {} });
+        expect(mockedApi.get).toHaveBeenLastCalledWith('/db_api/lawyers', { params: { limit: 50, offset: 0 } });
       });
     }, POPOVER_TEST_TIMEOUT_MS);
 
@@ -649,7 +682,7 @@ describe('Client home dashboard', () => {
     it('shows 15 lawyers a page on a screen 1536 px or wider', async () => {
       mockedApi.get.mockImplementation((url: string) => {
         if (url === '/db_api/user') return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
-        if (url === '/db_api/lawyers') return Promise.resolve({ data: manyLawyers(17) });
+        if (url === '/db_api/lawyers') return Promise.resolve(lawyerPage(manyLawyers(17)));
         if (url === '/db_api/my_client_bookings') return Promise.resolve({ data: [] });
         return Promise.reject(new Error(`unexpected url: ${url}`));
       });
@@ -685,7 +718,7 @@ describe('Client home dashboard', () => {
     it('shows every lawyer in pages of 12 in the grid view, and goes back to the carousel', async () => {
       mockedApi.get.mockImplementation((url: string) => {
         if (url === '/db_api/user') return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
-        if (url === '/db_api/lawyers') return Promise.resolve({ data: manyLawyers(14) });
+        if (url === '/db_api/lawyers') return Promise.resolve(lawyerPage(manyLawyers(14)));
         if (url === '/db_api/my_client_bookings') return Promise.resolve({ data: [] });
         return Promise.reject(new Error(`unexpected url: ${url}`));
       });
@@ -713,7 +746,7 @@ describe('Client home dashboard', () => {
     it('starts the grid again from page 1 when the search changes', async () => {
       mockedApi.get.mockImplementation((url: string) => {
         if (url === '/db_api/user') return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
-        if (url === '/db_api/lawyers') return Promise.resolve({ data: manyLawyers(14) });
+        if (url === '/db_api/lawyers') return Promise.resolve(lawyerPage(manyLawyers(14)));
         if (url === '/db_api/my_client_bookings') return Promise.resolve({ data: [] });
         return Promise.reject(new Error(`unexpected url: ${url}`));
       });
@@ -733,7 +766,7 @@ describe('Client home dashboard', () => {
   it('ends the page where its content ends instead of stretching to the window height', async () => {
     mockedApi.get.mockImplementation((url: string) => {
       if (url === '/db_api/user') return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
-      if (url === '/db_api/lawyers') return Promise.resolve({ data: [] });
+      if (url === '/db_api/lawyers') return Promise.resolve(lawyerPage([]));
       if (url === '/db_api/my_client_bookings') return Promise.resolve({ data: [] });
       return Promise.reject(new Error(`unexpected url: ${url}`));
     });
@@ -840,7 +873,7 @@ describe('Client home dashboard', () => {
     const serveLawyers = (count: number) =>
       mockedApi.get.mockImplementation((url: string) => {
         if (url === '/db_api/user') return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
-        if (url === '/db_api/lawyers') return Promise.resolve({ data: manyLawyers(count) });
+        if (url === '/db_api/lawyers') return Promise.resolve(lawyerPage(manyLawyers(count)));
         if (url === '/db_api/my_client_bookings') return Promise.resolve({ data: [] });
         return Promise.reject(new Error(`unexpected url: ${url}`));
       });
@@ -878,7 +911,7 @@ describe('Client home dashboard', () => {
       );
       mockedApi.get.mockImplementation((url: string) => {
         if (url === '/db_api/user') return Promise.resolve({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } });
-        if (url === '/db_api/lawyers') return Promise.resolve({ data: [{ id: 9, npub: 'npub1cachedz', verified_name: 'Cached Attorney' }] });
+        if (url === '/db_api/lawyers') return Promise.resolve(lawyerPage([{ id: 9, npub: 'npub1cachedz', verified_name: 'Cached Attorney' }]));
         if (url === '/db_api/my_client_bookings') return Promise.resolve({ data: [] });
         return Promise.reject(new Error(`unexpected url: ${url}`));
       });
@@ -902,7 +935,7 @@ describe('Client home dashboard', () => {
           return held.then(() => ({ data: { user: { npub: 'npub1client', display_name: 'Alice' } } }));
         }
         if (url === '/db_api/lawyers') {
-          return held.then(() => ({ data: cached.map((l) => ({ id: Number(l.id), npub: l.npub, verified_name: l.legalName })) }));
+          return held.then(() => lawyerPage(cached.map((l) => ({ id: Number(l.id), npub: l.npub, verified_name: l.legalName }))));
         }
         if (url === '/db_api/my_client_bookings') return Promise.resolve({ data: [] });
         return Promise.reject(new Error(`unexpected url: ${url}`));
@@ -989,7 +1022,7 @@ describe('Client home dashboard', () => {
           }
           allFetchCount += 1;
           if (allFetchCount === 1) {
-            return Promise.resolve({ data: FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub })) });
+            return Promise.resolve(lawyerPage(FIXTURE_LAWYERS.map(l => ({ id: l.id, npub: l.npub }))));
           }
           // The unfiltered refetch triggered by clicking "All Attorneys" again -- held
           // pending so the race window is observable instead of racing past it.

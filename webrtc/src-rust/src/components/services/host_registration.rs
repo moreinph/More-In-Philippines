@@ -13,6 +13,7 @@ pub use moreinlaw_kernel::registration::*;
 
 use super::nostr_keys::host_operator_keys;
 use super::org_relays::{host_relays, parse_list, publish_events};
+use super::relay_policy::{policy_for, publish_order};
 use crate::components::errors::ApiError;
 
 /// Signs this Host's registration with its operator key and publishes it to the shared default
@@ -29,7 +30,7 @@ pub async fn publish_host_registration() -> Result<Event, ApiError> {
         .map_err(|e| ApiError::Internal(format!("Host registration is not configured: {e}.")))?;
     let event = build_registration_event(&keys, &input).map_err(ApiError::Internal)?;
     // The registration names at most MAX_RELAYS, but every relay this Host uses should hold it.
-    publish_events(&keys, &host_relays(), vec![event.clone()])
+    publish_events(&keys, &publish_order(&host_relays()), vec![event.clone()])
         .await
         .map_err(ApiError::Internal)?;
     Ok(event)
@@ -75,7 +76,7 @@ where
         api_url: optional("HOST_API_URL"),
         // Own relays first, then defaults up to MAX_RELAYS, so peers learn the Host's own
         // relays while at least one default is always listed.
-        relays: registration_relays(&parse_list(get("HOST_BADGE_RELAYS"))),
+        relays: listed_relays(&parse_list(get("HOST_BADGE_RELAYS"))),
         geohash: optional("HOST_ORG_GEOHASH"),
         picture: optional("HOST_ORG_PICTURE"),
     };
@@ -89,9 +90,23 @@ where
     Ok(input)
 }
 
+/// Peers read our badges from these, so relays we don't publish to (candidates, and relays that
+/// refuse our events) are left out. Own relays
+/// are filtered before the kernel fills the slots, so a refusing one never takes a slot.
+/// Until the kernel drops its dead defaults, only this app leaves them out.
+fn listed_relays(own: &[String]) -> Vec<String> {
+    let takes_ours = |r: &String| policy_for(r).tier.is_used();
+    let own: Vec<String> = own.iter().filter(|r| takes_ours(r)).cloned().collect();
+    registration_relays(&own)
+        .into_iter()
+        .filter(takes_ours)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::services::org_relays::host_relays_from;
     use moreinlaw_kernel::params::{DEFAULT_RELAYS, MAX_RELAYS};
 
     fn input() -> RegistrationInput {
@@ -118,7 +133,7 @@ mod tests {
         };
         let got = input_from_lookup(env).unwrap();
         let mut want = input();
-        want.relays = registration_relays(&["wss://own.example".into(), "wss://nos.lol".into()]);
+        want.relays = listed_relays(&["wss://own.example".into(), "wss://nos.lol".into()]);
         want.picture = Some("https://main-org.example/backend/api/host_branding/org_icon".into());
         assert_eq!(got, want);
     }
@@ -131,7 +146,57 @@ mod tests {
             "HOST_ORG_URL" => Some("https://main-org.example".to_string()),
             _ => None,
         };
-        assert_eq!(input_from_lookup(env).unwrap().relays, DEFAULT_RELAYS);
+        let working: Vec<&str> = DEFAULT_RELAYS
+            .iter()
+            .copied()
+            .filter(|r| !REFUSING.contains(r))
+            .collect();
+        assert_eq!(input_from_lookup(env).unwrap().relays, working);
+    }
+
+    const REFUSING: [&str; 4] = [
+        "wss://relay.coinos.io",
+        "wss://relay.nostrplebs.com",
+        "wss://nostr-pub.wellorder.net",
+        "wss://nostr.oxtr.dev",
+    ];
+
+    #[test]
+    fn registration_leaves_out_relays_that_refuse_us() {
+        let env = |k: &str| match k {
+            "HOST_ORG_SLUG" => Some("main-org".to_string()),
+            "HOST_ORG_NAME" => Some("main-org".to_string()),
+            "HOST_ORG_URL" => Some("https://main-org.example".to_string()),
+            "HOST_BADGE_RELAYS" => {
+                Some("wss://relay.coinos.io,wss://relay.fountain.fm,wss://own.example".to_string())
+            }
+            _ => None,
+        };
+        let got = input_from_lookup(env).unwrap();
+        assert_eq!(got.relays[0], "wss://own.example");
+        assert!(
+            !got.relays.iter().any(|r| r == "wss://relay.fountain.fm"),
+            "candidates are not listed: {:?}",
+            got.relays
+        );
+        assert!(
+            got.relays.iter().all(|r| !REFUSING.contains(&r.as_str())),
+            "{:?}",
+            got.relays
+        );
+        assert!(validate_input(&got).is_ok());
+    }
+
+    #[test]
+    fn registration_is_published_only_to_relays_that_take_it() {
+        let targets = publish_order(&host_relays_from(|k: &str| {
+            (k == "HOST_BADGE_RELAYS").then(|| "wss://relay.coinos.io".to_string())
+        }));
+        assert_eq!(targets[0], "wss://relay.snort.social");
+        assert!(
+            targets.iter().all(|r| !REFUSING.contains(&r.as_str())),
+            "{targets:?}"
+        );
     }
 
     #[test]

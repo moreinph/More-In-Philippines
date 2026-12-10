@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useIsEmbedded } from '../../../hooks/useAppNavigate';
 import { EmbedCardSkeletons } from "../../Routes/EmbedSkeletons";
 import { embedTitleSx } from "../../Routes/embedPatterns";
@@ -26,6 +26,7 @@ import { SimplePool } from "nostr-tools";
 import { nip19 } from "nostr-tools";
 import * as geohash from 'ngeohash';
 import api from '../../Utils/apiClient';
+import { showAlert } from '../../Utils/AlertContext';
 import { useGeolocation } from '../../Utils/useGeolocation';
 import { reachableProfileRelays, resolveDisplayName, sanitizeBio } from '../../Utils/NostrUtilsGlobal';
 import { directoryLawyerName, legalNameOf } from '../../Utils/npubDisplay';
@@ -35,6 +36,40 @@ import { useEmbedSheet } from '../../Routes/EmbedSheet';
 import EmbedLawyerList from './EmbedLawyerList';
 import { usePracticeAreas } from '../../Utils/practiceAreas';
 
+
+/** The directory's largest page (`LAWYER_PAGE_MAX` in database_query.rs). */
+const LAWYER_PAGE_SIZE = 50;
+
+interface DirectoryLawyer {
+  npub: string;
+  id: number;
+  specialization?: string[];
+  has_badge?: boolean;
+  nostr_display_name?: string | null;
+  verified_name?: string | null;
+}
+
+interface LawyerDirectoryPage {
+  items: DirectoryLawyer[];
+  total: number;
+}
+
+const lawyerPageParams = (areas: string[], offset: number) => ({
+  ...(areas.length ? { specialization: areas.join(',') } : {}),
+  limit: LAWYER_PAGE_SIZE,
+  offset,
+});
+
+const toDirectoryLawyer = (l: DirectoryLawyer): Lawyer => ({
+  id: l.id.toString(),
+  name: directoryLawyerName(l),
+  legalName: legalNameOf(l),
+  image: '',
+  about: '',
+  npub: l.npub,
+  specialization: l.specialization,
+  hasBadge: l.has_badge,
+});
 
 /** Public lawyers directory: fetches from API, enriches with Nostr kind-0 metadata.
  *  Skeletons held until profiles resolve (oneose or 6 s) to prevent npub flash.
@@ -54,6 +89,12 @@ const LawyersPage: React.FC = () => {
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null);
   const [selectedCity, setSelectedCity] = useState<string | null>(null);
   const [selectedSpecializations, setSelectedSpecializations] = useState<string[]>([]);
+  // Fetched a page at a time: a Host can create thousands of lawyers at once, and the whole
+  // directory in one answer froze this page on phones.
+  const [lawyersTotal, setLawyersTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // Bumped by every fresh fetch, so a Load more answer for an older filter is dropped.
+  const fetchGenerationRef = useRef(0);
 
 
   // --- Derived filter options from real lawyer data ---
@@ -149,101 +190,94 @@ const LawyersPage: React.FC = () => {
     setLawyers(sorted);
   }, [clientGeohash]);
 
+  // Profiles from the relays, held until oneose or 6 s, for the lawyers just fetched.
+  const fetchNostrProfiles = async (apiData: { npub: string; id: number }[], stillWanted: () => boolean): Promise<void> => {
+    const pool = new SimplePool();
+    const authors = apiData
+      .map(l => {
+        try {
+          const { type, data: pk } = nip19.decode(l.npub);
+          return type === 'npub' ? (pk as string) : null;
+        } catch { return null; }
+      })
+      .filter((pk): pk is string => pk !== null);
+
+    if (authors.length === 0) return;
+
+    // Every reachable profile relay, not the fastest three: the profile was published to a
+    // different set, and "fastest" changes run to run. A dead relay is still dropped.
+    const rankedRelays = await reachableProfileRelays();
+    // A newer selectedSpecializations change superseded this fetch while ranking was in
+    // flight -- don't open a subscription this effect no longer cares about (P13).
+    if (!stillWanted()) { pool.close(rankedRelays); return; }
+
+    return new Promise(resolve => {
+      let done = false;
+      const newestAt = new Map<string, number>();
+      const finish = () => { if (!done) { done = true; resolve(); } };
+
+      try {
+        const sub = pool.subscribeMany(rankedRelays, { kinds: [0], authors }, {
+          onevent: (ev) => {
+            // A stale profile-enrichment event must not patch a roster a newer fetch has
+            // already replaced (same root cause as fetchLawyers' own guard below).
+            if (!stillWanted()) return;
+            // Several relays can return different edits of one profile; the newest must win.
+            if (ev.created_at < (newestAt.get(ev.pubkey) ?? -1)) return;
+            newestAt.set(ev.pubkey, ev.created_at);
+            try {
+              const meta = JSON.parse(ev.content);
+              const match = apiData.find(l => {
+                try { return (nip19.decode(l.npub).data as string) === ev.pubkey; }
+                catch { return false; }
+              });
+              if (!match) return;
+              setLawyers(prev =>
+                prev.map(l => {
+                  if (l.id !== match.id.toString()) return l;
+                  return {
+                    ...l,
+                    name: l.legalName || resolveDisplayName(meta) || meta.username || l.name,
+                    image: meta.picture || meta.profileUrl || l.image,
+                    about: sanitizeBio(meta.about || meta.bio || l.about),
+                    address: meta.address || undefined,
+                    practicingSince: typeof meta.practicing_since === 'number' ? meta.practicing_since : undefined,
+                    geohash: meta.geohash || undefined,
+                    label: meta.label || undefined,
+                  };
+                })
+              );
+            } catch { /* malformed metadata — skip */ }
+          },
+          oneose: () => { sub.close(); finish(); },
+        });
+        setTimeout(() => { sub.close(); pool.close(rankedRelays); finish(); }, 6000);
+      } catch { pool.close(rankedRelays); finish(); }
+    });
+  };
+
   // Main data fetch: API → Nostr profiles (held until oneose or 6 s timeout)
   useEffect(() => {
     let cancelled = false;
-
-    const fetchNostrProfiles = async (apiData: { npub: string; id: number }[]): Promise<void> => {
-      const pool = new SimplePool();
-      const authors = apiData
-        .map(l => {
-          try {
-            const { type, data: pk } = nip19.decode(l.npub);
-            return type === 'npub' ? (pk as string) : null;
-          } catch { return null; }
-        })
-        .filter((pk): pk is string => pk !== null);
-
-      if (authors.length === 0) return;
-
-      // Every reachable profile relay, not the fastest three: the profile was published to a
-      // different set, and "fastest" changes run to run. A dead relay is still dropped.
-      const rankedRelays = await reachableProfileRelays();
-      // A newer selectedSpecializations change superseded this fetch while ranking was in
-      // flight -- don't open a subscription this effect no longer cares about (P13).
-      if (cancelled) { pool.close(rankedRelays); return; }
-
-      return new Promise(resolve => {
-        let done = false;
-        const newestAt = new Map<string, number>();
-        const finish = () => { if (!done) { done = true; resolve(); } };
-
-        try {
-          const sub = pool.subscribeMany(rankedRelays, { kinds: [0], authors }, {
-            onevent: (ev) => {
-              // A stale profile-enrichment event must not patch a roster a newer fetch has
-              // already replaced (same root cause as fetchLawyers' own guard below).
-              if (cancelled) return;
-              // Several relays can return different edits of one profile; the newest must win.
-              if (ev.created_at < (newestAt.get(ev.pubkey) ?? -1)) return;
-              newestAt.set(ev.pubkey, ev.created_at);
-              try {
-                const meta = JSON.parse(ev.content);
-                const match = apiData.find(l => {
-                  try { return (nip19.decode(l.npub).data as string) === ev.pubkey; }
-                  catch { return false; }
-                });
-                if (!match) return;
-                setLawyers(prev =>
-                  prev.map(l => {
-                    if (l.id !== match.id.toString()) return l;
-                    return {
-                      ...l,
-                      name: l.legalName || resolveDisplayName(meta) || meta.username || l.name,
-                      image: meta.picture || meta.profileUrl || l.image,
-                      about: sanitizeBio(meta.about || meta.bio || l.about),
-                      address: meta.address || undefined,
-                      practicingSince: typeof meta.practicing_since === 'number' ? meta.practicing_since : undefined,
-                      geohash: meta.geohash || undefined,
-                      label: meta.label || undefined,
-                    };
-                  })
-                );
-              } catch { /* malformed metadata — skip */ }
-            },
-            oneose: () => { sub.close(); finish(); },
-          });
-          setTimeout(() => { sub.close(); pool.close(rankedRelays); finish(); }, 6000);
-        } catch { pool.close(rankedRelays); finish(); }
-      });
-    };
+    fetchGenerationRef.current += 1;
 
     const fetchLawyers = async () => {
       setIsLoading(true);
       setFetchError(null);
       try {
-        const params = selectedSpecializations.length
-          ? { specialization: selectedSpecializations.join(',') }
-          : {};
-        const response = await api.get('/db_api/lawyers', { params });
+        const response = await api.get<LawyerDirectoryPage>('/db_api/lawyers', {
+          params: lawyerPageParams(selectedSpecializations, 0),
+        });
         // A newer selectedSpecializations change superseded this fetch while it was in
         // flight -- its response is stale and must never overwrite whatever the current
         // fetch has since committed (P13: this was previously unconditional, so whichever
         // request's response resolved last won, even a since-superseded one).
         if (cancelled) return;
         if (response.status === 200) {
-          const data: { npub: string; id: number; specialization?: string[]; has_badge?: boolean; nostr_display_name?: string | null; verified_name?: string | null }[] = response.data ?? [];
-          setLawyers(data.map(l => ({
-            id: l.id.toString(),
-            name: directoryLawyerName(l),
-            legalName: legalNameOf(l),
-            image: '',
-            about: '',
-            npub: l.npub,
-            specialization: l.specialization,
-            hasBadge: l.has_badge,
-          })));
-          await fetchNostrProfiles(data);
+          const data = response.data.items ?? [];
+          setLawyersTotal(response.data.total ?? data.length);
+          setLawyers(data.map(toDirectoryLawyer));
+          await fetchNostrProfiles(data, () => !cancelled);
         } else if (!cancelled) {
           setFetchError('Could not load lawyers. Please try again.');
         }
@@ -257,6 +291,37 @@ const LawyersPage: React.FC = () => {
     fetchLawyers();
     return () => { cancelled = true; };
   }, [selectedSpecializations]);
+
+  const loadMoreLawyers = async () => {
+    const generation = fetchGenerationRef.current;
+    const stillWanted = () => generation === fetchGenerationRef.current;
+    setLoadingMore(true);
+    try {
+      const response = await api.get<LawyerDirectoryPage>('/db_api/lawyers', {
+        params: lawyerPageParams(selectedSpecializations, lawyers.length),
+      });
+      if (!stillWanted()) return;
+      const data = response.data.items ?? [];
+      setLawyersTotal(response.data.total ?? lawyersTotal);
+      setLawyers(prev => {
+        const have = new Set(prev.map(l => l.id));
+        return [...prev, ...data.map(toDirectoryLawyer).filter(l => !have.has(l.id))];
+      });
+      await fetchNostrProfiles(data, stillWanted);
+    } catch {
+      showAlert('Could not load more lawyers. Please try again.', 'danger');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const loadMoreButton = !isLoading && !fetchError && lawyers.length < lawyersTotal && (
+    <Box sx={{ display: 'flex', justifyContent: 'center', mt: 3 }}>
+      <Button variant="outlined" onClick={loadMoreLawyers} disabled={loadingMore} sx={{ textTransform: 'none' }}>
+        Load more lawyers
+      </Button>
+    </Box>
+  );
 
 
   // --- Helpers ---
@@ -396,6 +461,7 @@ const LawyersPage: React.FC = () => {
             nearYou={locationStatus === "granted" && nearbyLawyers.length > 0}
           />
         )}
+        {embedded && loadMoreButton}
         <Container maxWidth="lg" sx={embedded ? { pt: 2 } : undefined}>
 
           {/* Page header */}
@@ -645,6 +711,7 @@ const LawyersPage: React.FC = () => {
               </Grid>
             </>
           )}
+          {!embedded && loadMoreButton}
 
         </Container>
       </Box>

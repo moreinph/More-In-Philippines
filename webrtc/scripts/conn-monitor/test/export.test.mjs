@@ -7,10 +7,16 @@ import { createState, apply, snapshot } from '../state.mjs';
 import { exportText, exportJson, fileName } from '../export.mjs';
 import * as F from './fixtures.mjs';
 
-function lines() {
+function buildCall() {
   const s = createState();
-  for (const l of [F.REGISTER_A, F.REGISTER_B, F.CONN_B_CONNECTING, F.CONN_B_CONNECTED, F.CONN_A_CONNECTED]) apply(s, parseLine(l));
-  return snapshot(s).calls[0].lines;
+  for (const l of [F.REGISTER_A, F.REGISTER_B, F.CONN_B_CONNECTING, F.CONN_B_CONNECTED, F.CONN_A_CONNECTED, F.AUDIO_A, F.LEAVE_B]) {
+    apply(s, parseLine(l));
+  }
+  return snapshot(s).calls[0];
+}
+
+function lines() {
+  return buildCall().lines;
 }
 
 test('text_has_only_shown_lines_with_level', () => {
@@ -27,21 +33,65 @@ test('text_marks_unknown_time', () => {
 });
 
 test('json_has_no_names', () => {
-  const out = exportJson('22', 'all', '9c1e77ab|22-17-b0', lines());
+  const call = buildCall();
+  const out = exportJson('22', 'all', '9c1e77ab|b0aa1111', call.lines, call);
   assert.ok(!out.includes('Juan'));
   assert.ok(!out.includes('Maria'));
   const j = JSON.parse(out);
   assert.equal(j.room, '22');
   assert.equal(j.filter, 'all');
-  assert.equal(j.scope, '9c1e77ab|22-17-b0');
+  assert.equal(j.scope, '9c1e77ab|b0aa1111');
   assert.equal(j.lines.length, 3);
-  assert.deepEqual(Object.keys(j.lines[0]).sort(), ['at', 'level', 'text']);
+  assert.deepEqual(Object.keys(j.lines[0]).sort(), ['at', 'fields', 'level', 'text']);
   assert.equal(j.lines[0].level, 'WARN');
+  assert.equal(j.lines[0].fields.state, 'connecting');
+  assert.equal(j.summary.totalLines, 3);
+  assert.equal(j.summary.warnLines, 1);
+  assert.equal(j.summary.collapsedPeriodic, 0);
+  assert.equal(j.summary.participants.length, 2);
+  assert.equal(j.summary.links.find((l) => l.from === 'b0aa1111').peakRttMs, 40);
+  assert.ok(j.summary.activity.some((a) => a.kind === 'left' && a.peer === '9c1e77ab'));
+});
+
+test('json_collapses_unchanged_consecutive_periodic_heartbeats', () => {
+  const p1 = F.CONN_B_CONNECTED.replace('trigger=change', 'trigger=periodic');
+  const p2 = p1.replace('03:07:20', '03:12:20').replace('t=0m19s', 't=5m19s');
+  const p3 = p1.replace('03:07:20', '03:17:20').replace('t=0m19s', 't=10m19s');
+  const s = createState();
+  for (const l of [F.CONN_B_CONNECTED, p1, p2, p3]) apply(s, parseLine(l));
+  const j = JSON.parse(exportJson('22', 'all', null, snapshot(s).calls[0].lines));
+  assert.equal(j.summary.totalLines, 4);
+  assert.equal(j.summary.collapsedPeriodic, 2);
+  assert.equal(j.lines.length, 2);
+  assert.equal(j.lines[1].repeatCount, 3);
+  assert.equal(j.lines[1].lastAt, '2026-11-25T03:17:20.000000Z');
+});
+
+test('json_does_not_collapse_heartbeats_with_someone_joining_and_leaving_between', () => {
+  const aloneAt = (ts, t) => F.CONN_ALONE.replace('03:02:20', ts).replace('t=0m06s', t).replace('trigger=change', 'trigger=periodic');
+  const withB = F.CONN_A_CONNECTED.replace('03:07:21', '03:07:30').replace('t=5m08s', 't=5m06s').replace('trigger=change', 'trigger=periodic');
+  const s = createState();
+  for (const l of [aloneAt('03:02:30', 't=0m06s'), withB, aloneAt('03:12:30', 't=10m06s')]) apply(s, parseLine(l));
+  const j = JSON.parse(exportJson('22', 'all', null, snapshot(s).calls[0].lines));
+  assert.equal(j.summary.collapsedPeriodic, 0);
+  assert.equal(j.lines.length, 3);
+  assert.ok(j.lines.every((l) => l.repeatCount === undefined));
+});
+
+test('json_still_collapses_each_pair_in_a_three_person_call', () => {
+  const at = (line, ts, t) => line.replace(/^\S+/, ts).replace(/t=\S+/, t).replace('trigger=change', 'trigger=periodic');
+  const toC = F.CONN_A_CONNECTED.replace('other=9c1e77ab', 'other=7b1d8004');
+  const ticks = [['2026-11-25T03:10:00.000000Z', 't=8m00s'], ['2026-11-25T03:15:00.000000Z', 't=13m00s'], ['2026-11-25T03:20:00.000000Z', 't=18m00s']];
+  const s = createState();
+  for (const [ts, t] of ticks) for (const l of [F.CONN_A_CONNECTED, toC]) apply(s, parseLine(at(l, ts, t)));
+  const j = JSON.parse(exportJson('22', 'all', null, snapshot(s).calls[0].lines));
+  assert.equal(j.lines.length, 2);
+  assert.deepEqual(j.lines.map((l) => l.repeatCount), [3, 3]);
 });
 
 test('file_name_reflects_scope_and_filter', () => {
   assert.equal(fileName('22', null, 'all', 'txt'), 'conn-room22.txt');
-  assert.equal(fileName('22', '9c1e77ab|22-17-b0', 'warn', 'json'), 'conn-room22-9c1e77ab-22-17-b0-warnings.json');
+  assert.equal(fileName('22', '9c1e77ab|b0aa1111', 'warn', 'json'), 'conn-room22-9c1e77ab-b0aa1111-warnings.json');
   assert.equal(fileName('22', '9c1e77ab', 'all', 'txt'), 'conn-room22-9c1e77ab.txt');
   assert.equal(fileName('2/2', '../x', 'all', 'txt'), 'conn-room22-x.txt');
 });

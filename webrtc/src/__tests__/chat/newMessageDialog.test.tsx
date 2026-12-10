@@ -3,7 +3,7 @@
  * it shows, how it searches, that the rows are real buttons, and that a failure is said out loud
  * instead of passing for an empty list.
  */
-import { render, screen, waitForElementToBeRemoved, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import NewMessageDialog from "../../components/Client/NewMessageDialog";
@@ -96,7 +96,12 @@ jest.mock("../../components/Chat/ChatElsewhereNotice", () => ({ __esModule: true
 jest.mock("../../components/Chat/ChatDiagPanel", () => ({ __esModule: true, default: () => null }));
 
 const serveLawyers = (rows: LawyerRow[]) =>
-	mockApiGet.mockImplementation(async (url: string) => (url === "/db_api/lawyers" ? { data: rows } : { data: {} }));
+	mockApiGet.mockImplementation(async (url: string) => (url === "/db_api/lawyers" ? page(rows) : { data: {} }));
+
+/** `/db_api/lawyers` answers one page once the picker sends `limit`. */
+function page(rows: unknown[], total = rows.length) {
+	return { data: { items: rows, total, areas: [] } };
+}
 
 const renderDialog = (props: Partial<Parameters<typeof NewMessageDialog>[0]> = {}) => {
 	const onPick = jest.fn();
@@ -122,6 +127,34 @@ describe("NewMessageDialog", () => {
 		const row = await screen.findByRole("button", { name: /alice reyes/i });
 		expect(within(row).getByText("Family · Labor · +1")).toBeInTheDocument();
 		expect(row.querySelector('img[src="https://img.test/alice.jpg"]')).not.toBeNull();
+	});
+
+	it("loads one page of lawyers and the next page on Load more", async () => {
+		mockApiGet.mockImplementation(async (url: string, cfg?: { params?: { offset?: number } }) => {
+			if (url !== "/db_api/lawyers") return { data: {} };
+			const offset = cfg?.params?.offset ?? 0;
+			const rows = Array.from({ length: Math.min(50, 55 - offset) }, (_, i) =>
+				lawyer(offset + i + 1, `npub1page${offset + i}`, { verified_name: `Lawyer ${offset + i + 1}` }),
+			);
+			return page(rows, 55);
+		});
+		renderDialog();
+		await waitFor(() => expect(mockApiGet).toHaveBeenCalledWith("/db_api/lawyers", { params: { limit: 50, offset: 0 } }));
+		fireEvent.click(await screen.findByRole("button", { name: "Load more lawyers" }));
+		await waitFor(() => expect(mockApiGet).toHaveBeenCalledWith("/db_api/lawyers", { params: { limit: 50, offset: 50 } }));
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Load more lawyers" })).not.toBeInTheDocument());
+	});
+
+	it("asks the server for names not loaded yet, and leaves the signed-in lawyer out there", async () => {
+		serveLawyers([lawyer(2, BONG, { nostr_display_name: "Bong Cruz" })]);
+		renderDialog({ excludeNpub: ALICE });
+		await waitFor(() =>
+			expect(mockApiGet).toHaveBeenCalledWith("/db_api/lawyers", { params: { limit: 50, offset: 0, exclude: ALICE } }),
+		);
+		fireEvent.change(await screen.findByPlaceholderText(/search by name or practice area/i), { target: { value: "reyes" } });
+		await waitFor(() =>
+			expect(mockApiGet).toHaveBeenCalledWith("/db_api/lawyers", { params: { limit: 50, offset: 0, exclude: ALICE, q: "reyes" } }),
+		);
 	});
 
 	it("narrows the list by name and by practice area", async () => {
@@ -353,7 +386,7 @@ describe("ClientMessages — starting a chat from the picker", () => {
 		const user = userEvent.setup();
 		mockApiGet.mockImplementation(async (url: string) => {
 			if (url === "/api/chat/conversations") return { data: { conversations: [] } };
-			if (url === "/db_api/lawyers") return { data: [lawyer(2, BONG, { nostr_display_name: "Bong Cruz" })] };
+			if (url === "/db_api/lawyers") return page([lawyer(2, BONG, { nostr_display_name: "Bong Cruz" })]);
 			if (url.startsWith("/api/chat/conversations/with/")) throw new Error("403");
 			return { data: {} };
 		});
@@ -385,12 +418,10 @@ describe("LawyerMessages — messaging a colleague", () => {
 		mockApiGet.mockImplementation(async (url: string) => {
 			if (url === "/api/chat/conversations") return { data: { conversations } };
 			if (url === "/db_api/lawyers") {
-				return {
-					data: [
-						lawyer(1, ALICE, { nostr_display_name: "Alice Reyes" }),
-						lawyer(2, BONG, { nostr_display_name: "Bong Cruz" }),
-					],
-				};
+				return page([
+					lawyer(1, ALICE, { nostr_display_name: "Alice Reyes" }),
+					lawyer(2, BONG, { nostr_display_name: "Bong Cruz" }),
+				]);
 			}
 			if (url.startsWith("/api/chat/conversations/with/")) {
 				onResolve?.(url.split("/").pop() as string);

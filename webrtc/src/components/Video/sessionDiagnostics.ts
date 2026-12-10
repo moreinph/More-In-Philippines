@@ -213,6 +213,7 @@ export interface PeerDiagSummary {
   /** ICE/connection state transitions in order, deduped against repeats. */
   states: string[];
   dialAttempts: number;
+  iceDrops: number;
   lastError: string | null;
 }
 
@@ -463,6 +464,7 @@ function summaryFor(peerId: string): PeerDiagSummary {
       selectedPair: null,
       states: [],
       dialAttempts: 0,
+      iceDrops: 0,
       lastError: null,
     };
     peers.set(peerId, s);
@@ -658,8 +660,16 @@ export function recordIceState(
   try {
     const s = summaryFor(peerId);
     const label = `${connectionState}/${iceState}`;
-    if (s.states[s.states.length - 1] === label) return;
+    const prev = s.states[s.states.length - 1];
+    if (prev === label) return;
     s.states.push(label);
+    const isDown =
+      connectionState === "failed"
+      || iceState === "failed"
+      || connectionState === "disconnected"
+      || iceState === "disconnected";
+    const wasDown = prev !== undefined && (prev.includes("failed") || prev.includes("disconnected"));
+    if (isDown && !wasDown) s.iceDrops += 1;
 
     if ((connectionState === "connected" || iceState === "connected" || iceState === "completed") && !s.connectedAt) {
       const now = Date.now();
@@ -835,6 +845,7 @@ export function toEscalationDigest(budget = 8_000): string {
       selectedPair: s.selectedPair,
       timeToConnectMs: s.timeToConnectMs,
       dialAttempts: s.dialAttempts,
+      iceDrops: s.iceDrops,
       states: s.states,
       lastError: s.lastError,
       // Addresses stripped on both tallies — this path can reach a public GitHub issue.

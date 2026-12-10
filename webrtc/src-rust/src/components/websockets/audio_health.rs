@@ -122,10 +122,17 @@ pub(crate) fn token(s: &str) -> &str {
 }
 
 pub(crate) fn short_id(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(8)
-        .collect()
+    if s.is_empty()
+        || s.contains("npub1")
+        || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return "?".to_string();
+    }
+    if s.len() > 8 {
+        s[s.len() - 8..].to_string()
+    } else {
+        s.to_string()
+    }
 }
 
 /// Rejects oversized or malformed reports, and trims lists to their caps.
@@ -483,6 +490,17 @@ mod tests {
         "inLossPct":0.2,"remoteLossPct":0,"rttMs":42,"playoutSynthMs":0,"jitterMs":4,"latePct":0,
         "path":"direct"}],
         "mic":{"cuts":0,"cutMs":0,"speechMs":30000,"rawP10Db":-41},"events":[],"droppedEvents":0}"#;
+
+    #[test]
+    fn short_id_takes_trailing_chars_so_same_room_peers_do_not_collide() {
+        let a = "12345-1733050000000-0f8fad5b-d9cb-469f-a165-70867728950e";
+        let b = "12345-1733050000000-9a1b2c3d-1111-2222-3333-444455556666";
+        assert_eq!(short_id(a), "7728950e");
+        assert_eq!(short_id(b), "55556666");
+        assert_ne!(short_id(a), short_id(b));
+        assert_eq!(short_id("-"), "-");
+        assert_eq!(short_id("abc123"), "abc123");
+    }
 
     #[test]
     fn parse_audio_health_accepts_a_valid_report() {

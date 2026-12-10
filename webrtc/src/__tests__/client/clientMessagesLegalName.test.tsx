@@ -16,10 +16,13 @@ jest.mock("../../components/Utils/apiClient", () => ({
 			if (url === "/api/chat/conversations") return { data: { conversations: [] } };
 			if (url === "/db_api/lawyers") {
 				return {
-					data: [
-						{ id: 1, npub: "npub1legalxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", verified_name: "Atty. Maria Reyes Legal" },
-						{ id: 2, npub: "npub1plainxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", nostr_display_name: "Atty. Lim" },
-					],
+					data: {
+						items: [
+							{ id: 1, npub: "npub1legalxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", verified_name: "Atty. Maria Reyes Legal" },
+							{ id: 2, npub: "npub1plainxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", nostr_display_name: "Atty. Lim" },
+						],
+						total: 2,
+					},
 				};
 			}
 			return { data: {} };

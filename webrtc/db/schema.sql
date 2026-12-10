@@ -5800,6 +5800,73 @@ CREATE TABLE IF NOT EXISTS public.lawyer_xbtpay_accounts (
     created_at timestamp with time zone NOT NULL DEFAULT now()
 );
 
+-- Mirror of db/migrations/143_lawyer_claim_codes.sql. Host-created lawyer accounts claimed with a
+-- one-time code (only its HMAC stored), keys retired by "Change my key", per-relay badge delivery,
+-- and the roster debounce flag.
+CREATE TABLE IF NOT EXISTS public.lawyer_account_batches (
+    id bigserial PRIMARY KEY,
+    label text NOT NULL,
+    created_by_user_id integer REFERENCES public.users(id) ON DELETE SET NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.provisioned_lawyer_accounts (
+    id bigserial PRIMARY KEY,
+    batch_id bigint NOT NULL REFERENCES public.lawyer_account_batches(id) ON DELETE CASCADE,
+    full_name text NOT NULL
+        CONSTRAINT provisioned_lawyer_accounts_full_name_check
+        CHECK (btrim(full_name) <> '' AND length(full_name) <= 200),
+    group_label text,
+    email text,
+    code_hmac text NOT NULL UNIQUE,
+    code_expires_at timestamp with time zone NOT NULL,
+    status text NOT NULL DEFAULT 'awaiting'
+        CONSTRAINT provisioned_lawyer_accounts_status_check
+        CHECK (status IN ('awaiting', 'claimed', 'revoked')),
+    roll_conflict_at timestamp with time zone,
+    roll_source text
+        CONSTRAINT provisioned_lawyer_accounts_roll_source_check
+        CHECK (roll_source IN ('ibp', 'typed')),
+    ibp_name_mismatch text,
+    unverified_roll_hmac text,
+    user_id integer REFERENCES public.users(id) ON DELETE SET NULL,
+    claimed_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_provisioned_lawyer_accounts_batch_status
+    ON public.provisioned_lawyer_accounts (batch_id, status, id);
+CREATE INDEX IF NOT EXISTS idx_provisioned_lawyer_accounts_group
+    ON public.provisioned_lawyer_accounts (group_label);
+CREATE INDEX IF NOT EXISTS idx_provisioned_lawyer_accounts_name_prefix
+    ON public.provisioned_lawyer_accounts (lower(full_name) text_pattern_ops);
+
+CREATE TABLE IF NOT EXISTS public.retired_lawyer_keys (
+    npub text PRIMARY KEY,
+    user_id integer REFERENCES public.users(id) ON DELETE CASCADE,
+    retired_at timestamp with time zone NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.account_badge_relay_deliveries (
+    badge_id bigint NOT NULL REFERENCES public.account_badges(id) ON DELETE CASCADE,
+    relay_url text NOT NULL,
+    status text NOT NULL DEFAULT 'pending'
+        CONSTRAINT account_badge_relay_deliveries_status_check
+        CHECK (status IN ('pending', 'delivered', 'partial')),
+    attempts integer NOT NULL DEFAULT 0,
+    last_error text,
+    next_attempt_at timestamp with time zone NOT NULL DEFAULT now(),
+    delivered_at timestamp with time zone,
+    PRIMARY KEY (badge_id, relay_url)
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_badge_relay_deliveries_due
+    ON public.account_badge_relay_deliveries (next_attempt_at)
+    WHERE status = 'pending';
+
+ALTER TABLE public.host_group_roster_state
+    ADD COLUMN IF NOT EXISTS dirty_since timestamp with time zone;
+
 -- Mirror of db/migrations/144_bolt12_payments.sql. BOLT12 Lightning offer payment columns on
 -- btcpay_onchain_payments: bolt12_invoice (lni1...), payment_hash (64 lowercase hex, unique when
 -- set) and receipt_preimage (64 lowercase hex, set once the receipt matches).

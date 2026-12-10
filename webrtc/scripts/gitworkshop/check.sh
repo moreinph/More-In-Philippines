@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What pr.sh push checks before it sends anything: the migration check, the
-# private-names check (CI cannot run it: the list is never committed) and, when
+# More-In-Philippines strip check,
+# the private-names check (CI cannot run it: the list is never committed) and, when
 # the push touches the backend, the Newman integration tests. tsc, lint and the
 # Rust unit tests run in ngit-ci and are not repeated here. All but private names
 # need Docker. Every step runs even after one fails, and a PASS/FAIL summary comes last.
@@ -38,6 +39,8 @@ integration_leg() {
   local file="$1" name="${1%.json}" log="$LOGS/${1%.json}.log" profiles="" rc=0
   # The booking collections get a pro bono code from the paywall, so they need it as pro_bono.json does.
   case "$file" in pro_bono.json | booking.json | booking_payments.json) profiles=paywall ;; esac
+  # As CI: claims need roll linking on, but lawyer_verification.json checks it is off without the key.
+  if [ "$file" = invites.json ]; then export ROLL_NUMBER_HMAC_KEY="$(openssl rand -hex 32)"; else unset ROLL_NUMBER_HMAC_KEY; fi
   export COMPOSE_PROJECT_NAME="check-$$-$name" COLLECTION_FILE="$file" NEWMAN_DELAY_MS=1 COMPOSE_PROFILES="$profiles"
   docker compose --env-file "$ENVF" up --no-build --abort-on-container-exit --exit-code-from newman >"$log" 2>&1 || rc=$?
   docker compose --env-file "$ENVF" down -v --remove-orphans >/dev/null 2>&1 || true
@@ -70,6 +73,7 @@ USE_HTTPS=false
 AUTODRAFTER_SECRET=$(openssl rand -hex 32)
 CHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)
 PROBONO_CODE_HMAC_KEY=$(openssl rand -hex 32)
+CLAIM_CODE_HMAC_KEY=$(openssl rand -hex 32)
 EOF
   (
     cd "$WEBRTC" || exit 1
@@ -84,6 +88,7 @@ EOF
 }
 
 step migrations migrations
+step "philippines strip" bash "$WEBRTC/scripts/philippines/check-strip.sh"
 SKIPPED_INTEGRATION=0
 step integration integration
 [ "$SKIPPED_INTEGRATION" = 1 ] && SUMMARY[${#SUMMARY[@]}-1]="SKIP integration (no backend change)"

@@ -38,6 +38,7 @@ const REUSE_MIN_LEFT_S: i64 = 20;
 const EXPIRED_GRACE_S: i64 = 10;
 
 const OFFLINE_MSG: &str = "Lawyer's bridge is offline right now";
+const RECV_OFFLINE_MSG: &str = "Lawyer's node is offline right now";
 const RECV_DOWN_MSG: &str =
     "The lawyer's node didn't answer. Try another way to pay, or try again later.";
 
@@ -78,6 +79,9 @@ pub(crate) fn bridge_option(
 ) -> (bool, Option<(&'static str, String)>) {
     let info = match info {
         Ok(i) => i,
+        Err(e) if e.code.starts_with("RECV_") => {
+            return (false, Some(("RECV_OFFLINE", RECV_OFFLINE_MSG.to_string())))
+        }
         Err(_) => return (false, Some(("BRIDGE_OFFLINE", OFFLINE_MSG.to_string()))),
     };
     if !info.open {
@@ -192,7 +196,13 @@ pub async fn bridge_options_json(
         None => {
             let info = match settings.open() {
                 Ok(b) => match check_public_hosts(b.bridge.url(), b.recv.url()).await {
-                    Ok(()) => b.bridge.info().await,
+                    // The receiving node is asked too, so a client isn't offered a bridge whose
+                    // payment can't land. Only when the bridge is open: otherwise the option is
+                    // greyed already and a second 5 s timeout would only slow the screen.
+                    Ok(()) => match b.bridge.info().await {
+                        Ok(i) if i.open => b.recv.ping().await.map(|()| i),
+                        other => other,
+                    },
                     Err(e) => Err(e),
                 },
                 Err(e) => Err(e),
@@ -1143,6 +1153,17 @@ mod tests {
             bridge_option(3_000, &offline).1.unwrap().0,
             "BRIDGE_OFFLINE"
         );
+        for code in ["RECV_UNREACHABLE", "RECV_ERROR"] {
+            let recv_down = Err(BridgeError {
+                code,
+                message: "x".into(),
+                refusal: None,
+            });
+            let (ok, why) = bridge_option(3_000, &recv_down);
+            assert!(!ok);
+            assert_eq!(why.as_ref().unwrap().0, "RECV_OFFLINE");
+            assert_eq!(why.unwrap().1, "Lawyer's node is offline right now");
+        }
     }
 
     fn row(status: &str, paid: bool, expires_in_min: i64) -> BtcPayOnchainPayment {

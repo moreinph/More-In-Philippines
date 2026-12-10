@@ -39,6 +39,12 @@ function serve() {
         return Promise.resolve({
           data: { current_member_count: 65, last_event_id: null, last_published_at: null, member_count: 0 },
         });
+      case "/api/host/lawyer_batches":
+        return Promise.resolve({ data: { enabled: true, batches: [] } });
+      case "/api/host/lawyer_batches/outbox":
+        return Promise.resolve({ data: { pending: 0, in_flight: 0, partial: 0, relay_retries: 0 } });
+      case "/api/host/lawyer_batches/accounts":
+        return Promise.resolve({ data: { items: [], total: 0, page: 1, limit: 50 } });
       default:
         return Promise.reject(new Error(`unexpected GET ${url}`));
     }
@@ -89,6 +95,15 @@ describe("AccountsPage", () => {
     expect(await screen.findByRole("heading", { name: "Host group roster" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "MoreInLaw directory" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Publish registration" })).toBeInTheDocument();
+  });
+
+  it("keeps the bulk-created lawyer accounts in their own section", async () => {
+    render(<AccountsPage />);
+    expect(mockedApi.get).not.toHaveBeenCalledWith("/api/host/lawyer_batches");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Lawyer accounts" }));
+    expect(await screen.findByRole("button", { name: "+ Add lawyers in bulk" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "+ Invite paralegal" })).not.toBeInTheDocument();
   });
 
   it("invites a paralegal: the link is shown once, copied, and the list reopens on Active", async () => {

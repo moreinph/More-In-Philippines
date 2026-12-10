@@ -46,7 +46,17 @@ pub struct LinkReport {
     #[serde(default = "dash")]
     pub vdec: String,
     #[serde(default)]
+    pub vfps: Option<u16>,
+    #[serde(default)]
+    pub vfreeze: Option<u32>,
+    #[serde(default = "dash")]
+    pub qlim: String,
+    #[serde(default = "dash")]
+    pub vplay: String,
+    #[serde(default)]
     pub dials: u32,
+    #[serde(default)]
+    pub drops: u32,
     pub offer: String,
     #[serde(default)]
     pub verdict: Option<String>,
@@ -119,6 +129,31 @@ fn vdec(s: &str) -> &'static str {
         "-" => "-",
         _ => "?",
     }
+}
+
+fn qlim(s: &str) -> &'static str {
+    match s {
+        "none" => "none",
+        "cpu" => "cpu",
+        "bandwidth" => "bandwidth",
+        "other" => "other",
+        "-" => "-",
+        _ => "?",
+    }
+}
+
+fn vplay(s: &str) -> &'static str {
+    match s {
+        "ok" => "ok",
+        "paused" => "paused",
+        "blank" => "blank",
+        "-" => "-",
+        _ => "?",
+    }
+}
+
+fn opt_cap(v: Option<u32>, max: u32) -> String {
+    v.map_or_else(|| "-".to_string(), |n| n.min(max).to_string())
 }
 
 /// The browser's `classifyVerdict` names. A fixed set rather than `token()`, whose 24-character
@@ -210,12 +245,18 @@ pub fn format_conn_lines(
         .map(|l| {
             let state = token(&l.state);
             let absent = !members.iter().any(|m| *m == l.p);
-            // The browser only sends `stuck` once it has held for two of its ticks.
+            // The browser only sends `stuck`, `blank`, or `paused` once it has held for two ticks.
             let decode = vdec(&l.vdec);
+            let play = vplay(&l.vplay);
             Line {
-                warn: signaling_bad || state != "connected" || absent || decode == "stuck",
+                warn: signaling_bad
+                    || state != "connected"
+                    || absent
+                    || decode == "stuck"
+                    || play == "blank"
+                    || play == "paused",
                 text: format!(
-                    "{head} | other={} state={state} ice={} path={} verdict={} pair={} cand={} audio={} video={} vcodec={} vdec={decode} dials={} offer={}{}",
+                    "{head} | other={} state={state} ice={} path={} verdict={} pair={} cand={} audio={} video={} vcodec={} vdec={decode} vfps={} vfreeze={} qlim={} vplay={play} dials={} drops={} offer={}{}",
                     short_id(&l.p),
                     token(&l.ice),
                     token(&l.path),
@@ -225,7 +266,11 @@ pub fn format_conn_lines(
                     flow(&l.audio),
                     flow(&l.video),
                     vcodec(&l.vcodec),
+                    opt_cap(l.vfps.map(u32::from), 999),
+                    opt_cap(l.vfreeze, 9999),
+                    qlim(&l.qlim),
                     l.dials,
+                    l.drops.min(999),
                     token(&l.offer),
                     if absent { " room=absent" } else { "" },
                 ),
@@ -263,7 +308,7 @@ mod tests {
         peer: "22-15-ba",
     };
 
-    const LINK_57: &str = r#"{"p":"22-15-57aa-1111","state":"connected","ice":"connected","path":"direct","audio":"send+recv","video":"send+recv","vcodec":"vp8","vdec":"ok","dials":1,"offer":"ours"}"#;
+    const LINK_57: &str = r#"{"p":"22-15-57aa-1111","state":"connected","ice":"connected","path":"direct","audio":"send+recv","video":"send+recv","vcodec":"vp8","vdec":"ok","vfps":24,"vfreeze":0,"qlim":"none","vplay":"ok","dials":1,"drops":0,"offer":"ours"}"#;
     const LINK_C9: &str = r#"{"p":"22-15-c9bb-2222","state":"connected","ice":"connected","path":"relay","audio":"recv","video":"none","dials":0,"offer":"theirs"}"#;
 
     fn report_with(links: &[&str], signaling: &str) -> ConnReport {
@@ -306,12 +351,12 @@ mod tests {
             lines[0],
             Line {
                 warn: false,
-                text: "[conn] t=0m12s room=22 side=client role=guest peer=22-15-ba browser=chrome/131 signaling=open turn=unknown trigger=change | other=22-15-57 state=connected ice=connected path=direct verdict=- pair=- cand=- audio=send+recv video=send+recv vcodec=vp8 vdec=ok dials=1 offer=ours".to_string(),
+                text: "[conn] t=0m12s room=22 side=client role=guest peer=22-15-ba browser=chrome/131 signaling=open turn=unknown trigger=change | other=7aa-1111 state=connected ice=connected path=direct verdict=- pair=- cand=- audio=send+recv video=send+recv vcodec=vp8 vdec=ok vfps=24 vfreeze=0 qlim=none vplay=ok dials=1 drops=0 offer=ours".to_string(),
             }
         );
         assert!(lines[1]
             .text
-            .ends_with("| other=22-15-c9 state=connected ice=connected path=relay verdict=- pair=- cand=- audio=recv video=none vcodec=- vdec=- dials=0 offer=theirs"));
+            .ends_with("| other=9bb-2222 state=connected ice=connected path=relay verdict=- pair=- cand=- audio=recv video=none vcodec=- vdec=- vfps=- vfreeze=- qlim=- vplay=- dials=0 drops=0 offer=theirs"));
     }
 
     #[test]
@@ -322,7 +367,7 @@ mod tests {
         assert!(lines[0].warn);
         assert_eq!(
             lines[0].text,
-            "[conn] t=6m00s room=22 side=client role=guest peer=22-15-ba browser=chrome/131 signaling=connecting turn=unknown trigger=change | other=22-15-57 state=unseen"
+            "[conn] t=6m00s room=22 side=client role=guest peer=22-15-ba browser=chrome/131 signaling=connecting turn=unknown trigger=change | other=7aa-1111 state=unseen"
         );
     }
 
@@ -364,7 +409,25 @@ mod tests {
         let r = report_with(&[link], "open");
         let lines = format_conn_lines(&r, &CTX, 0, &members(&["22-15-ba11-3333"]));
         assert!(lines[0].warn);
-        assert!(lines[0].text.ends_with("| other=22-15-ba state=connected ice=connected path=relay verdict=- pair=- cand=- audio=send+recv video=send+recv vcodec=vp8 vdec=stuck dials=1 offer=ours"));
+        assert!(lines[0].text.ends_with("| other=a11-3333 state=connected ice=connected path=relay verdict=- pair=- cand=- audio=send+recv video=send+recv vcodec=vp8 vdec=stuck vfps=- vfreeze=- qlim=- vplay=- dials=1 drops=0 offer=ours"));
+    }
+
+    #[test]
+    fn vplay_blank_and_paused_warn_and_qlim_drops_format() {
+        let link = LINK_57
+            .replace(r#""vplay":"ok""#, r#""vplay":"blank""#)
+            .replace(r#""qlim":"none""#, r#""qlim":"bandwidth""#)
+            .replace(r#""drops":0"#, r#""drops":2"#);
+        let r = report_with(&[link.as_str()], "open");
+        let line = &format_conn_lines(&r, &CTX, 0, &members(&["22-15-57aa-1111"]))[0];
+        assert!(line.warn);
+        assert!(line
+            .text
+            .contains("vfps=24 vfreeze=0 qlim=bandwidth vplay=blank dials=1 drops=2"));
+
+        let paused = LINK_57.replace(r#""vplay":"ok""#, r#""vplay":"paused""#);
+        let r = report_with(&[paused.as_str()], "open");
+        assert!(format_conn_lines(&r, &CTX, 0, &members(&["22-15-57aa-1111"]))[0].warn);
     }
 
     #[test]
@@ -501,7 +564,7 @@ mod tests {
         // Real ids are `<room>-<epoch ms>-<uuid v4>`.
         let id = "12345-1733050000000-0f8fad5b-d9cb-469f-a165-70867728950e";
         let link = format!(
-            r#"{{"p":"{id}","state":"awaiting-answer","ice":"disconnected","path":"unknown","audio":"send+recv","video":"send+recv","vcodec":"h264","vdec":"stuck","dials":12,"offer":"theirs","verdict":"relay-allocated-still-failed","pair":"prflx/relay/tcp","cand":{{"l":{{"h":12,"s":12,"p":12,"r":12,"m":12}},"r":{{"h":12,"s":12,"p":12,"r":12,"m":12}}}}}}"#
+            r#"{{"p":"{id}","state":"awaiting-answer","ice":"disconnected","path":"unknown","audio":"send+recv","video":"send+recv","vcodec":"h264","vdec":"stuck","vfps":30,"vfreeze":12,"qlim":"bandwidth","vplay":"paused","dials":12,"drops":4,"offer":"theirs","verdict":"relay-allocated-still-failed","pair":"prflx/relay/tcp","cand":{{"l":{{"h":12,"s":12,"p":12,"r":12,"m":12}},"r":{{"h":12,"s":12,"p":12,"r":12,"m":12}}}}}}"#
         );
         let links = vec![link.as_str(); MAX_LINKS];
         let json = format!(

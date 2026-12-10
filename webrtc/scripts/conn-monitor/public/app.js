@@ -323,7 +323,7 @@ for (const b of expMenu.querySelectorAll('[data-fmt]')) b.onclick = () => {
   if (!call) return;
   const fmt = b.dataset.fmt;
   const lines = shownLines();
-  const text = fmt === 'json' ? exportJson(call.room, diagLevel, diagScope, lines) : exportText(lines);
+  const text = fmt === 'json' ? exportJson(call.room, diagLevel, diagScope, lines, call) : exportText(lines);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: fmt === 'json' ? 'application/json' : 'text/plain' }));
   a.download = fileName(call.room, diagScope, diagLevel, fmt);

@@ -94,7 +94,13 @@ export function apply(state, e) {
         act(r, { at: e.at, kind: 'share', peer: e.peer, state: e.share ? 'on' : 'off' });
         p.sharing = e.share;
       }
-      if (e.other) r.audio.set(`${e.peer}>${e.other}`, { rttMs: e.rttMs, lossPct: e.lossPct });
+      if (e.other) {
+        const key = `${e.peer}>${e.other}`;
+        const prev = r.audio.get(key);
+        const peakRttMs = e.rttMs === null ? (prev?.peakRttMs ?? null) : Math.max(e.rttMs, prev?.peakRttMs ?? e.rttMs);
+        const peakLossPct = e.lossPct === null ? (prev?.peakLossPct ?? null) : Math.max(e.lossPct, prev?.peakLossPct ?? e.lossPct);
+        r.audio.set(key, { rttMs: e.rttMs, lossPct: e.lossPct, peakRttMs, peakLossPct });
+      }
       break;
     }
     case 'clock':
@@ -140,7 +146,15 @@ function callOf(r) {
     const a = r.audio.get(`${l.from}>${l.to}`);
     const kind = linkKind(l);
     const proto = kind === 'relay' ? (l.pair || '').split('/')[2] || null : null;
-    return { ...l, kind, proto, rttMs: a?.rttMs ?? null, lossPct: a?.lossPct ?? null };
+    return {
+      ...l,
+      kind,
+      proto,
+      rttMs: a?.rttMs ?? null,
+      peakRttMs: a?.peakRttMs ?? null,
+      lossPct: a?.lossPct ?? null,
+      peakLossPct: a?.peakLossPct ?? null,
+    };
   });
   return {
     room: r.room,

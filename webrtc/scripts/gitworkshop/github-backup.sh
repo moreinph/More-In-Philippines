@@ -13,7 +13,7 @@
 #   webrtc/scripts/gitworkshop/github-backup.sh
 #
 # Settings: GITHUB_BACKUP_REPOS (lines of "<source> <github-url> [branch]", branch default main;
-# default the three team repositories and their MoreInLaw/ copies), GITHUB_BACKUP_STATE (default
+# default the six team repositories and their MoreInLaw/ copies), GITHUB_BACKUP_STATE (default
 # ~/.local/state/github-backup), GITHUB_BACKUP_TOKEN_FILE (default
 # ~/.config/github-backup/token, a fine-grained token with Contents read and write on the
 # copies) and GITHUB_BACKUP_TIMEOUT (seconds for each read or push, default 300).
@@ -23,7 +23,10 @@ set -uo pipefail
 TEAM="nostr://npub10s66qv7qjlrvpscqt87nguln2ug69d39j2qnk74agkgz07dswhvs0hw08v/relay.ngit.dev"
 REPOS="${GITHUB_BACKUP_REPOS:-$TEAM/MoreInLaw-Online https://github.com/MoreInLaw/MoreInLaw-Online.git
 $TEAM/MoreInLaw-Offline https://github.com/MoreInLaw/MoreInLaw-Offline.git main-dev
-$TEAM/MoreInLaw-Download https://github.com/MoreInLaw/MoreInLaw.net.git}"
+$TEAM/MoreInLaw-Download https://github.com/MoreInLaw/MoreInLaw.net.git
+$TEAM/PerContribution https://github.com/MoreInLaw/PerContribution.git
+$TEAM/Gemma4Abstraction https://github.com/MoreInLaw/Gemma4Abstraction.git
+$TEAM/ContinuousProjectsGUI https://github.com/MoreInLaw/ContinuousProjectsGUI.git}"
 STATE="${GITHUB_BACKUP_STATE:-$HOME/.local/state/github-backup}"
 TOKEN_FILE="${GITHUB_BACKUP_TOKEN_FILE:-$HOME/.config/github-backup/token}"
 NET_TIMEOUT="${GITHUB_BACKUP_TIMEOUT:-300}"

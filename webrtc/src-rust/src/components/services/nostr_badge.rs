@@ -109,13 +109,20 @@
 //! it can only choose to broadcast that it accepts an award that already
 //! exists.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::PoisonError;
+use std::time::{Duration, Instant};
+
 use nostr_sdk::prelude::*;
 use sqlx::PgPool;
 use tracing::{error, info, warn};
 
+use super::badge_relay_delivery::{choose_primary, relay_results, RelayResult};
 use super::lawyer_renewal::{badge_expiration_unix, renewal_window_secs};
 use super::nostr_keys::host_operator_keys;
 use super::org_relays::host_relays;
+use super::relay_pacer::{classify, cool_down, pacer};
+use super::relay_policy::publish_order;
 use moreinlaw_kernel::badge::build_badge;
 use moreinlaw_kernel::params::NIP58_DEFINITION_SLUG;
 
@@ -208,6 +215,9 @@ pub enum BadgeError {
     Permanent(String),
     /// Transient — a relay/network failure. The outbox retries with backoff.
     Retryable(String),
+    /// Every relay is at its limit or asked us to wait; nothing failed. The outbox puts the
+    /// badge back for this long without counting an attempt.
+    Paced(Duration),
 }
 
 /// Result of a successful publish, for the caller to persist.
@@ -215,27 +225,229 @@ pub struct PublishedBadge {
     pub event_id: String,
     pub nip58_award_event_id: Option<String>,
     pub nip58_badge_coordinate: Option<String>,
+    /// What each relay tried answered to the kind-30777 event.
+    pub relays: Vec<RelayResult>,
+    /// Relays not tried yet: each gets its copy later, at its own pace.
+    pub copies: Vec<String>,
 }
 
-/// Build, sign, and publish (or supersede) the Host-authored, addressable
-/// lawyer badge for `lawyer_npub` with `status`. Does not touch the database
-/// except to check whether a NIP-58 award was already sent — callers persist
-/// the result via [`record_publish_success`].
-pub async fn try_publish_badge(
-    pool: &PgPool,
-    lawyer_npub: &str,
-    status: &str,
-    reviewed_override: Option<Option<String>>,
-) -> Result<PublishedBadge, BadgeError> {
+/// A client signed with the Host key, kept for one drain of the outbox and connected by
+/// [`connect_badge_relays`]. Opening one per badge cost a full set of relay handshakes per
+/// lawyer; at 10,000 claims that was most of the queue's time.
+pub fn new_badge_client() -> Result<Client, BadgeError> {
     // Per-Host operator key. Absent in dev / unconfigured Hosts → nowhere to
     // publish yet (the platform badge still exists); do not fall back to any
     // other key.
     let keys = host_operator_keys().ok_or(BadgeError::Unconfigured)?;
+    Ok(Client::new(keys))
+}
 
+pub async fn connect_badge_relays(client: &Client) {
     // Always includes the kernel's defaults, which the frontend also reads (exact URLs, incl.
     // trailing slash), so a published badge appears after refresh.
-    let relays = host_relays();
+    for relay in publish_order(&host_relays()) {
+        if let Err(e) = client.add_relay(relay.as_str()).await {
+            warn!(relay = %relay, error = %e, "failed to add relay");
+        }
+    }
+    client.connect().await;
+}
 
+/// Build, sign, and publish (or supersede) the Host-authored, addressable
+/// lawyer badge for `lawyer_npub` with `status`, through the drain's `client`. Does not touch the
+/// database except to check whether a NIP-58 award was already sent — callers persist
+/// the result via [`record_publish_success`].
+pub async fn try_publish_badge(
+    pool: &PgPool,
+    client: &Client,
+    lawyer_npub: &str,
+    status: &str,
+    reviewed_override: Option<Option<String>>,
+) -> Result<PublishedBadge, BadgeError> {
+    let keys = host_operator_keys().ok_or(BadgeError::Unconfigured)?;
+    let order = publish_order(&host_relays());
+    let event = build_lawyer_badge(pool, &keys, lawyer_npub, status, reviewed_override).await?;
+    let lawyer_pubkey = PublicKey::from_bech32(lawyer_npub)
+        .map_err(|e| BadgeError::Permanent(format!("invalid lawyer npub: {e}")))?;
+    let event_id_hex = event.id.to_hex();
+
+    // One relay at a time, in priority order, each only while it has room: sending to every
+    // relay at once is what got this server's address banned by a noteguard relay. The others
+    // get their copy from the outbox's retry pass, at their own pace.
+    let mut tried: HashSet<String> = HashSet::new();
+    let mut failed: HashMap<String, Option<String>> = HashMap::new();
+    let primary = loop {
+        let next = choose_primary(
+            &order,
+            &tried,
+            &mut pacer().lock().unwrap_or_else(PoisonError::into_inner),
+            Instant::now(),
+        );
+        let relay = match next {
+            Ok(relay) => relay,
+            Err(wait) => {
+                let all_asked_to_wait = failed
+                    .values()
+                    .all(|e| cool_down(classify(e.as_deref().unwrap_or(""))).is_some());
+                return Err(if all_asked_to_wait {
+                    BadgeError::Paced(wait)
+                } else {
+                    BadgeError::Retryable(format!(
+                        "no relay took the badge: {}",
+                        failed
+                            .iter()
+                            .map(|(r, e)| format!("{r}: {}", e.as_deref().unwrap_or("?")))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ))
+                });
+            }
+        };
+        tried.insert(relay.clone());
+        match client.send_event_to([relay.as_str()], event.clone()).await {
+            Ok(_) => break relay,
+            Err(e) => {
+                let message = e.to_string();
+                pacer()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .refused(&relay, classify(&message), Instant::now());
+                failed.insert(relay, Some(message));
+            }
+        }
+    };
+    let tried_in_order: Vec<String> = order
+        .iter()
+        .filter(|r| tried.contains(*r))
+        .cloned()
+        .collect();
+    let copies: Vec<String> = order
+        .iter()
+        .filter(|r| !tried.contains(*r))
+        .cloned()
+        .collect();
+    let success: HashSet<String> = [primary.clone()].into();
+    let relay_report = relay_results(&tried_in_order, &success, &failed);
+
+    // NIP-58 dual-publish, additive to the kind-30777 event above — see the
+    // module doc. Only attempted on the "active" path: a kind-8 award cannot
+    // be un-awarded, so there is nothing to (re)send on "revoked". Failures
+    // here are logged but don't fail the overall publish — kind 30777 above
+    // already succeeded and is what gates everything. Both go to the primary relay only.
+    let mut nip58_award_event_id: Option<String> = None;
+    let mut nip58_badge_coordinate: Option<String> = None;
+    if status == "active" {
+        let already_awarded: Option<bool> = sqlx::query_scalar!(
+            "SELECT nip58_award_event_id IS NOT NULL AS \"has_award!\"
+             FROM account_badges
+             WHERE npub = $1 AND badge_type = 'lawyer' AND revoked_at IS NULL",
+            lawyer_npub
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap_or(None);
+
+        if let Some(definition) = build_badge_definition(&keys) {
+            // The definition is the same event for every badge, so it goes to each relay once per
+            // process, inside the relay's allowance like every other event. No room, or refused:
+            // the NIP-58 layer waits for the next badge or renewal on that relay.
+            let needs_definition = pacer()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .needs_definition(&primary);
+            let definition_ok = if !needs_definition {
+                true
+            } else if pacer()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .try_take(&primary, Instant::now())
+                .is_err()
+            {
+                false
+            } else {
+                let sent = client
+                    .send_event_to([primary.as_str()], definition.clone())
+                    .await
+                    .is_ok();
+                if sent {
+                    pacer()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .definition_sent(&primary);
+                }
+                sent
+            };
+            if definition_ok {
+                nip58_badge_coordinate = Some(
+                    Coordinate::new(Kind::BadgeDefinition, keys.public_key())
+                        .identifier(NIP58_DEFINITION_SLUG)
+                        .to_string(),
+                );
+
+                // No room: the award is not recorded, so the next republish (renewal) sends it.
+                let send_award = already_awarded != Some(true)
+                    && pacer()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .try_take(&primary, Instant::now())
+                        .is_ok();
+                if send_award {
+                    if let Some(award) = build_badge_award(&keys, &definition, lawyer_pubkey) {
+                        let award_id_hex = award.id.to_hex();
+                        match client.send_event_to([primary.as_str()], award).await {
+                            Ok(_) => nip58_award_event_id = Some(award_id_hex),
+                            Err(e) => {
+                                error!(error = %e, npub = lawyer_npub, "failed to publish NIP-58 badge award")
+                            }
+                        }
+                    }
+                }
+            } else {
+                warn!(
+                    npub = lawyer_npub,
+                    "failed to publish NIP-58 badge definition — skipping award"
+                );
+            }
+        }
+    }
+
+    info!(npub = lawyer_npub, event_id = %event_id_hex, status, "published lawyer badge to Nostr");
+    Ok(PublishedBadge {
+        event_id: event_id_hex,
+        nip58_award_event_id,
+        nip58_badge_coordinate,
+        relays: relay_report,
+        copies,
+    })
+}
+
+/// Re-sends only the kind-30777 event to one relay that missed it. The NIP-58 events are not
+/// retried per relay: they are extras, and the kind-8 award must never be sent twice.
+pub async fn try_publish_badge_to_relay(
+    pool: &PgPool,
+    client: &Client,
+    lawyer_npub: &str,
+    status: &str,
+    reviewed_override: Option<Option<String>>,
+    relay_url: &str,
+) -> Result<(), BadgeError> {
+    let keys = host_operator_keys().ok_or(BadgeError::Unconfigured)?;
+    let event = build_lawyer_badge(pool, &keys, lawyer_npub, status, reviewed_override).await?;
+    client
+        .send_event_to([relay_url], event)
+        .await
+        .map(|_| ())
+        .map_err(|e| BadgeError::Retryable(e.to_string()))
+}
+
+/// The signed kind-30777 event for the lawyer's current state.
+async fn build_lawyer_badge(
+    pool: &PgPool,
+    keys: &Keys,
+    lawyer_npub: &str,
+    status: &str,
+    reviewed_override: Option<Option<String>>,
+) -> Result<Event, BadgeError> {
     let lawyer_pubkey = PublicKey::from_bech32(lawyer_npub)
         .map_err(|e| BadgeError::Permanent(format!("invalid lawyer npub: {e}")))?;
 
@@ -270,86 +482,14 @@ pub async fn try_publish_badge(
         expires_at = Some(badge_expiration_unix(base, renewal_window_secs()).max(0) as u64);
     }
 
-    let event = build_badge(
-        &keys,
+    build_badge(
+        keys,
         &lawyer_pubkey,
         status,
         reviewed.as_deref(),
         expires_at,
     )
-    .map_err(BadgeError::Permanent)?;
-    let event_id_hex = event.id.to_hex();
-
-    // Publish to the configured relays.
-    let client = Client::new(keys.clone());
-    for relay in &relays {
-        if let Err(e) = client.add_relay(relay).await {
-            warn!(relay = %relay, error = %e, "failed to add relay");
-        }
-    }
-    client.connect().await;
-
-    if let Err(e) = client.send_event(event).await {
-        client.disconnect().await.ok();
-        return Err(BadgeError::Retryable(format!(
-            "failed to publish badge event to relays: {e}"
-        )));
-    }
-
-    // NIP-58 dual-publish, additive to the kind-30777 event above — see the
-    // module doc. Only attempted on the "active" path: a kind-8 award cannot
-    // be un-awarded, so there is nothing to (re)send on "revoked". Failures
-    // here are logged but don't fail the overall publish — kind 30777 above
-    // already succeeded and is what gates everything.
-    let mut nip58_award_event_id: Option<String> = None;
-    let mut nip58_badge_coordinate: Option<String> = None;
-    if status == "active" {
-        let already_awarded: Option<bool> = sqlx::query_scalar!(
-            "SELECT nip58_award_event_id IS NOT NULL AS \"has_award!\"
-             FROM account_badges
-             WHERE npub = $1 AND badge_type = 'lawyer' AND revoked_at IS NULL",
-            lawyer_npub
-        )
-        .fetch_optional(pool)
-        .await
-        .unwrap_or(None);
-
-        if let Some(definition) = build_badge_definition(&keys) {
-            if client.send_event(definition.clone()).await.is_ok() {
-                nip58_badge_coordinate = Some(
-                    Coordinate::new(Kind::BadgeDefinition, keys.public_key())
-                        .identifier(NIP58_DEFINITION_SLUG)
-                        .to_string(),
-                );
-
-                if already_awarded != Some(true) {
-                    if let Some(award) = build_badge_award(&keys, &definition, lawyer_pubkey) {
-                        let award_id_hex = award.id.to_hex();
-                        match client.send_event(award).await {
-                            Ok(_) => nip58_award_event_id = Some(award_id_hex),
-                            Err(e) => {
-                                error!(error = %e, npub = lawyer_npub, "failed to publish NIP-58 badge award")
-                            }
-                        }
-                    }
-                }
-            } else {
-                warn!(
-                    npub = lawyer_npub,
-                    "failed to publish NIP-58 badge definition — skipping award"
-                );
-            }
-        }
-    }
-
-    client.disconnect().await.ok();
-
-    info!(npub = lawyer_npub, event_id = %event_id_hex, status, "published lawyer badge to Nostr");
-    Ok(PublishedBadge {
-        event_id: event_id_hex,
-        nip58_award_event_id,
-        nip58_badge_coordinate,
-    })
+    .map_err(BadgeError::Permanent)
 }
 
 /// The `x` value: `watermark_hash` of the lawyer's most recently approved submission, falling

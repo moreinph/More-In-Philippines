@@ -1,4 +1,4 @@
-import { mediaFlowFromReport, type FlowBaseline } from "../../components/Utils/mediaFlow";
+import { mediaFlowFromReport, videoPlaybackOf, type FlowBaseline } from "../../components/Utils/mediaFlow";
 
 type Entry = Record<string, unknown> & { id: string; type: string };
 const report = (entries: Entry[]) => new Map(entries.map((e) => [e.id, e])) as unknown as RTCStatsReport;
@@ -93,5 +93,43 @@ describe("mediaFlowFromReport inbound video decode", () => {
 
   it("is - for vdec on the first sample", () => {
     expect(mediaFlowFromReport("p", report(video(10, 5)), new Map()).vdec).toBe("-");
+  });
+
+  it("reads vfps, vfreeze, and outbound qlim from stats", () => {
+    const baselines = new Map<string, FlowBaseline>();
+    const first: Entry[] = [
+      { id: "in-v", type: "inbound-rtp", kind: "video", packetsReceived: 10, framesDecoded: 10, freezeCount: 1 },
+      { id: "out-v", type: "outbound-rtp", kind: "video", packetsSent: 10, qualityLimitationReason: "cpu" },
+    ];
+    const second: Entry[] = [
+      { id: "in-v", type: "inbound-rtp", kind: "video", packetsReceived: 60, framesDecoded: 58, framesPerSecond: 24.4, freezeCount: 2 },
+      { id: "out-v", type: "outbound-rtp", kind: "video", packetsSent: 60, qualityLimitationReason: "bandwidth" },
+    ];
+    mediaFlowFromReport("p", report(first), baselines, 1_000);
+    const flow = mediaFlowFromReport("p", report(second), baselines, 3_000);
+    expect(flow).toMatchObject({ vdec: "ok", vfps: 24, vfreeze: 2, qlim: "bandwidth" });
+  });
+
+  it("derives vfps from framesDecoded delta when framesPerSecond is absent", () => {
+    const baselines = new Map<string, FlowBaseline>();
+    mediaFlowFromReport("p", report(video(10, 10)), baselines, 1_000);
+    const flow = mediaFlowFromReport("p", report(video(60, 40)), baselines, 3_000);
+    expect(flow.vfps).toBe(15);
+  });
+});
+
+describe("videoPlaybackOf", () => {
+  it("returns - when no remote video is arriving", () => {
+    expect(videoPlaybackOf(null, "none")).toBe("-");
+    expect(videoPlaybackOf(null, "send")).toBe("-");
+  });
+
+  it("detects blank, paused, and ok video elements when video arrives", () => {
+    expect(videoPlaybackOf(null, "recv")).toBe("blank");
+    expect(videoPlaybackOf({ srcObject: null, videoWidth: 640, readyState: 4, paused: false }, "send+recv")).toBe("blank");
+    expect(videoPlaybackOf({ srcObject: {} as MediaStream, videoWidth: 0, readyState: 4, paused: false }, "send+recv")).toBe("blank");
+    expect(videoPlaybackOf({ srcObject: {} as MediaStream, videoWidth: 640, readyState: 1, paused: false }, "send+recv")).toBe("blank");
+    expect(videoPlaybackOf({ srcObject: {} as MediaStream, videoWidth: 640, readyState: 4, paused: true }, "send+recv")).toBe("paused");
+    expect(videoPlaybackOf({ srcObject: {} as MediaStream, videoWidth: 640, readyState: 4, paused: false }, "send+recv")).toBe("ok");
   });
 });

@@ -238,6 +238,24 @@ impl ApiError {
         }
     }
 
+    /// 409 — the key was replaced through "Change my key"; only the newer key signs in now.
+    pub fn key_replaced() -> Self {
+        ApiError::Coded {
+            status: StatusCode::CONFLICT,
+            code: "KEY_REPLACED",
+            message: "This key was replaced by a newer one.".into(),
+        }
+    }
+
+    /// 503 — `CLAIM_CODE_HMAC_KEY` is unset, so bulk lawyer accounts can't be created or claimed.
+    pub fn claim_codes_disabled() -> Self {
+        ApiError::Coded {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "CLAIM_CODES_DISABLED",
+            message: "Claim codes for lawyer accounts are not configured.".into(),
+        }
+    }
+
     /// 403 — a revoked lawyer logging in as a lawyer; they may still take a client session.
     pub fn verification_revoked() -> Self {
         ApiError::Coded {

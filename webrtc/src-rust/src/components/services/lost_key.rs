@@ -112,7 +112,8 @@ pub fn for_caller(mut review: KeyReview, signed: bool) -> KeyReview {
     review
 }
 
-/// `Err(KEY_COMPROMISED)` when `npub` is a retired lost key; used before a user row is created.
+/// `Err(KEY_COMPROMISED)` when `npub` is a retired lost key, `Err(KEY_REPLACED)` when a lawyer
+/// changed away from it; used before a user row is created.
 /// `signed`: the request carried a verified challenge signature for `npub`.
 pub async fn ensure_key_not_retired(
     pool: &PgPool,
@@ -120,13 +121,26 @@ pub async fn ensure_key_not_retired(
     signed: bool,
 ) -> Result<(), ApiError> {
     match refused_old_key(pool, npub).await {
-        Ok(None) => Ok(()),
-        Ok(Some(review)) => Err(for_caller(review, signed).into_error()),
+        Ok(None) => {}
+        Ok(Some(review)) => return Err(for_caller(review, signed).into_error()),
         Err(e) => {
             tracing::error!(error = ?e, "DB error checking for a retired lost key");
-            Err(ApiError::Db(e))
+            return Err(ApiError::Db(e));
         }
     }
+    let replaced: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM retired_lawyer_keys WHERE npub = $1)")
+            .bind(npub)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| {
+                tracing::error!(error = ?e, "DB error checking for a replaced key");
+                ApiError::Db(e)
+            })?;
+    if replaced {
+        return Err(ApiError::key_replaced());
+    }
+    Ok(())
 }
 
 /// Notification body: a JSON object string, like the other kinds.
@@ -244,6 +258,17 @@ pub async fn record_report(pool: &PgPool, user_id: i32) -> Result<Option<i64>, s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaced_key_is_a_coded_409() {
+        match ApiError::key_replaced() {
+            ApiError::Coded { status, code, .. } => {
+                assert_eq!(status, actix_web::http::StatusCode::CONFLICT);
+                assert_eq!(code, "KEY_REPLACED");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn statuses_map_to_the_review_word() {

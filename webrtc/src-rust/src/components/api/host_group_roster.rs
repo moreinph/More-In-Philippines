@@ -8,7 +8,9 @@ use tracing::error;
 
 use crate::components::errors::ApiError;
 use crate::components::services::audit_log::{log_event, LogEventParams};
-use crate::components::services::nostr_roster::{count_roster_members, publish_host_group_roster};
+use crate::components::services::nostr_roster::{
+    count_roster_members, listed_member_count, publish_host_group_roster,
+};
 use crate::components::structs::auth::Claims;
 use crate::components::structs::host_group_roster::{
     HostGroupRosterResponse, RepublishHostGroupRosterResponse,
@@ -37,6 +39,7 @@ pub async fn get_host_group_roster(pool: web::Data<PgPool>) -> Result<HttpRespon
 
     Ok(HttpResponse::Ok().json(HostGroupRosterResponse {
         current_member_count,
+        listed_member_count: listed_member_count(current_member_count),
         last_event_id,
         last_published_at,
         member_count,
@@ -50,7 +53,7 @@ pub async fn republish_host_group_roster(
     claims: Claims,
     pool: web::Data<PgPool>,
 ) -> Result<HttpResponse, ApiError> {
-    let result = publish_host_group_roster(pool.get_ref(), claims.user_id).await;
+    let result = publish_host_group_roster(pool.get_ref(), Some(claims.user_id)).await;
 
     log_event(
         pool.get_ref(),

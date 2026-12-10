@@ -102,7 +102,7 @@ localhost, so not over plain `http://serverlan.local`).
 | Deploys made with the Deploy button | the same journal, for `autodeploy-manual.service` |
 | Who asked to cancel a run | the monitor's memory of each signed Cancel, lost on restart |
 | What each server runs | the public `/backend/api/version` and `/backend/api/status` |
-| Which versions are published for Standard setup firms | the `v` tags in the no-checkout clone (fetched every `RELEASES_EVERY`, 10 min by default), and the setup image's tags in the public registry (`PUBLIC_REGISTRY_URL`), read without signing in |
+| Which versions are published for Standard setup firms | the `v` tags in the no-checkout clone (fetched every `RELEASES_EVERY`, 2 min by default), and the setup image's tags in the public registry (`PUBLIC_REGISTRY_URL`), read without signing in |
 | A server not up | its public `/backend/api/status`; anything but "up" raises an Overview notice |
 | When production changed | the monitor's own record (`/data/history.json`), from the first change it sees |
 | Internet speed | `curl` against `SPEEDTEST_DOWN_URL`/`SPEEDTEST_UP_URL` (Cloudflare's speed test by default), kept 30 days in `/data/connection.json` |

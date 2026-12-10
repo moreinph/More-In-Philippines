@@ -7,14 +7,120 @@ export function exportText(lines) {
   return lines.map((l) => `${l.at ?? '-'} ${l.warn ? 'WARN' : 'INFO'} ${l.text}`).join('\n') + '\n';
 }
 
-/** Only the raw lines and short peer ids go in: names stay on the screen that showed them. */
-export function exportJson(room, filter, scope, lines) {
+const FIELD = /([a-z_][a-z0-9_]*)=("((?:[^"\\]|\\.)*)"|[^\s|]+)/g;
+
+function parseFields(text) {
+  const out = {};
+  for (const m of String(text ?? '').matchAll(FIELD)) {
+    out[m[1]] = m[3] !== undefined ? m[3].replace(/\\(.)/g, '$1') : m[2];
+  }
+  return out;
+}
+
+/** Stable key for collapsing identical consecutive `trigger=periodic` heartbeats per pair. */
+function periodicKey(fields) {
+  return Object.entries(fields)
+    .filter(([k]) => k !== 't' && k !== 'trigger')
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join(' ');
+}
+
+function summarizeCall(call) {
+  if (!call) return null;
+  const participants = (call.people ?? []).map((p) => ({
+    peer: p.peer,
+    side: p.side ?? null,
+    role: p.role ?? null,
+    browser: p.browser ?? null,
+    joinedAt: p.joinedAt ?? null,
+    leftAt: p.leftAt ?? null,
+  }));
+  const links = (call.links ?? []).map((l) => ({
+    from: l.from,
+    to: l.to,
+    state: l.state ?? null,
+    kind: l.kind ?? null,
+    path: l.path ?? null,
+    verdict: l.verdict ?? null,
+    pair: l.pair ?? null,
+    rttMs: l.rttMs ?? null,
+    peakRttMs: l.peakRttMs ?? null,
+    lossPct: l.lossPct ?? null,
+    peakLossPct: l.peakLossPct ?? null,
+  }));
+  const activity = (call.activity ?? []).map((a) => {
+    const out = { at: a.at ?? null, kind: a.kind };
+    if (a.peer) out.peer = a.peer;
+    if (a.other) out.other = a.other;
+    if (a.state) out.state = a.state;
+    if (a.verdict) out.verdict = a.verdict;
+    return out;
+  });
+  return {
+    startedAt: call.startedAt ?? null,
+    endedAt: call.endedAt ?? null,
+    openWarnings: call.openWarnings ?? 0,
+    participants,
+    links,
+    activity,
+  };
+}
+
+/** Only the raw lines, parsed fields, and short peer ids go in: names stay on the screen that showed them. */
+export function exportJson(room, filter, scope, lines, call = null) {
+  const exported = [];
+  const byPeer = new Map();
+  let collapsedPeriodic = 0;
+
+  for (const l of lines) {
+    const fields = parseFields(l.text);
+    const peer = fields.peer ?? '';
+    const other = fields.other ?? '';
+    const level = l.warn ? 'WARN' : 'INFO';
+    const entry = { at: l.at ?? null, level, text: l.text, fields };
+    if (fields.trigger === 'periodic') {
+      let p = byPeer.get(peer);
+      if (!p) byPeer.set(peer, (p = { t: null, prev: new Set(), cur: new Set(), runs: new Map() }));
+      if (p.t !== fields.t) {
+        p.prev = p.cur;
+        p.cur = new Set();
+        p.t = fields.t;
+      }
+      p.cur.add(other);
+      // A pair missing from this person's previous heartbeat was broken in between: a
+      // "still alone" either side of a whole conversation once collapsed into one entry,
+      // as if the lawyer had been alone throughout.
+      if (!p.prev.has(other)) p.runs.delete(other);
+      const key = periodicKey(fields);
+      const run = p.runs.get(other);
+      if (run && run.key === key && run.entry.level === level) {
+        run.entry.repeatCount = (run.entry.repeatCount ?? 1) + 1;
+        run.entry.lastAt = l.at ?? null;
+        collapsedPeriodic += 1;
+        continue;
+      }
+      p.runs.set(other, { key, entry });
+    } else {
+      byPeer.delete(peer);
+    }
+    exported.push(entry);
+  }
+
+  const summary = {
+    totalLines: lines.length,
+    warnLines: lines.filter((l) => l.warn).length,
+    collapsedPeriodic,
+    ...(summarizeCall(call) ?? {}),
+  };
+
   return JSON.stringify({
     room,
     exportedAt: new Date().toISOString(),
     filter,
     scope: scope ?? null,
-    lines: lines.map((l) => ({ at: l.at ?? null, level: l.warn ? 'WARN' : 'INFO', text: l.text })),
+    summary,
+    lines: exported,
   }, null, 2);
 }
 

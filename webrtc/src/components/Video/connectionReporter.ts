@@ -2,7 +2,7 @@
 // This runs when the user is in a video call, without them doing anything. It explains two
 // people in the same call never seeing or hearing each other, or one person's picture missing
 // for the others. Sends link states and the browser name only, never names or addresses.
-import type { Flow, VideoCodec, VideoDecode } from "../Utils/mediaFlow";
+import type { Flow, VideoCodec, VideoDecode, VideoPlayback, VideoQualityLimit } from "../Utils/mediaFlow";
 import type { CandTally, FailureVerdict } from "./sessionDiagnostics";
 
 export type LinkState = "parked" | "none" | "awaiting-answer" | RTCPeerConnectionState;
@@ -16,7 +16,12 @@ export interface LinkReport {
   video: Flow;
   vcodec: VideoCodec;
   vdec: VideoDecode;
+  vfps?: number | null;
+  vfreeze?: number | null;
+  qlim?: VideoQualityLimit;
+  vplay?: VideoPlayback;
   dials: number;
+  drops?: number;
   offer: "ours" | "theirs";
   verdict: FailureVerdict | "-";
   /** `local/remote/protocol` of the selected candidate pair; null before one is selected. */
@@ -85,7 +90,10 @@ const signature = (s: ConnSnapshot) =>
   [
     s.signaling,
     ...s.links.map((l) =>
-      [l.p, l.state, l.ice, l.path, l.audio, l.video, l.vcodec, l.vdec, l.verdict, l.pair].join("|"),
+      [
+        l.p, l.state, l.ice, l.path, l.audio, l.video, l.vcodec, l.vdec,
+        l.vplay ?? "-", l.verdict, l.pair,
+      ].join("|"),
     ),
   ].join(";");
 
@@ -96,8 +104,9 @@ const cleanCand = (c: LinkReport["cand"]): LinkReport["cand"] =>
 /** Picks fields by name, so whatever else a snapshot carries never reaches the wire. */
 const cleanLink = (l: LinkReport): LinkReport => ({
   p: l.p, state: l.state, ice: l.ice, path: l.path, audio: l.audio, video: l.video,
-  vcodec: l.vcodec, vdec: l.vdec, dials: l.dials, offer: l.offer,
-  verdict: l.verdict, pair: l.pair, cand: cleanCand(l.cand),
+  vcodec: l.vcodec, vdec: l.vdec, vfps: l.vfps ?? null, vfreeze: l.vfreeze ?? null,
+  qlim: l.qlim ?? "-", vplay: l.vplay ?? "-", dials: l.dials, drops: l.drops ?? 0,
+  offer: l.offer, verdict: l.verdict, pair: l.pair, cand: cleanCand(l.cand),
 });
 
 /**
@@ -123,15 +132,24 @@ export function createConnectionReporter(
   let stopped = false;
   let stuckTicks = new Map<string, number>();
   const reportedVdec = new Map<string, VideoDecode>();
+  let badPlayTicks = new Map<string, number>();
+  const reportedVplay = new Map<string, VideoPlayback>();
 
-  // One stuck sample is routine while a keyframe is awaited after a join or a resolution
-  // switch; only a stuck that holds two ticks is reported, so every stuck in the log is real.
+  // One stuck or blank sample is routine while a keyframe or first paint is awaited after a
+  // join or resolution switch; only a stall that holds two ticks is reported.
   const settle = (s: ConnSnapshot): ConnSnapshot => ({
     signaling: s.signaling,
     turn: s.turn,
-    links: s.links.map((l) =>
-      l.vdec === "stuck" && (stuckTicks.get(l.p) ?? 0) < 2 ? { ...l, vdec: reportedVdec.get(l.p) ?? "-" } : l,
-    ),
+    links: s.links.map((l) => {
+      const vdec = l.vdec === "stuck" && (stuckTicks.get(l.p) ?? 0) < 2
+        ? reportedVdec.get(l.p) ?? "-"
+        : l.vdec;
+      const rawPlay = l.vplay ?? "-";
+      const vplay = (rawPlay === "blank" || rawPlay === "paused") && (badPlayTicks.get(l.p) ?? 0) < 2
+        ? reportedVplay.get(l.p) ?? "-"
+        : rawPlay;
+      return { ...l, vdec, vplay };
+    }),
   });
 
   const flush = (trigger: ConnTrigger) => {
@@ -158,7 +176,11 @@ export function createConnectionReporter(
       if (send(JSON.stringify(report)) === false) return;
       sentSig = signature(snap);
       reportedVdec.clear();
-      for (const l of snap.links) reportedVdec.set(l.p, l.vdec);
+      reportedVplay.clear();
+      for (const l of snap.links) {
+        reportedVdec.set(l.p, l.vdec);
+        reportedVplay.set(l.p, l.vplay ?? "-");
+      }
       candidateSig = null;
       lastSent = t;
     } catch {
@@ -170,8 +192,13 @@ export function createConnectionReporter(
     try {
       const raw = getSnapshot();
       const nextStuck = new Map<string, number>();
-      for (const l of raw.links) if (l.vdec === "stuck") nextStuck.set(l.p, (stuckTicks.get(l.p) ?? 0) + 1);
+      const nextBadPlay = new Map<string, number>();
+      for (const l of raw.links) {
+        if (l.vdec === "stuck") nextStuck.set(l.p, (stuckTicks.get(l.p) ?? 0) + 1);
+        if (l.vplay === "blank" || l.vplay === "paused") nextBadPlay.set(l.p, (badPlayTicks.get(l.p) ?? 0) + 1);
+      }
       stuckTicks = nextStuck;
+      badPlayTicks = nextBadPlay;
       const sig = signature(settle(raw));
       if (sig === sentSig) {
         candidateSig = null;

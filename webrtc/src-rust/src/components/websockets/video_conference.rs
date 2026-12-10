@@ -836,7 +836,7 @@ impl WebSocketSession {
     }
 
     fn audio_line_ctx(&self) -> (String, &'static str) {
-        let peer: String = self.id.as_deref().unwrap_or("-").chars().take(8).collect();
+        let peer = audio_health::short_id(self.id.as_deref().unwrap_or("-"));
         let side = if self.is_owning_lawyer() {
             "lawyer"
         } else {

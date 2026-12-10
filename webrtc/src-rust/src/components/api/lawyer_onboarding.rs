@@ -20,7 +20,7 @@ use crate::components::services::evidence_keys::{self, EvidenceKeyError};
 use crate::components::services::identity_store;
 use crate::components::services::lawyer_renewal::renewal_window_secs;
 use crate::components::services::lawyer_revocation::{revoke_lawyer, RevocationActor};
-use crate::components::services::nostr_roster::sync_host_group_roster;
+use crate::components::services::nostr_roster::mark_roster_dirty;
 use crate::components::services::roll_number;
 use crate::components::services::storage;
 use crate::components::services::watermark;
@@ -996,9 +996,8 @@ pub async fn approve_lawyer(
     attempt_account_badge(pool.get_ref(), &npub, "lawyer").await;
     // Newly-approved lawyer just became roster-eligible (kind-30000 host-group roster is
     // staff/lawyer-only) — keep it in sync. Best-effort, same non-fatal philosophy as the
-    // badge issuance above; no human admin actor is available in this handler, so the
-    // affected account's own id is used for `updated_by_user_id` attribution.
-    sync_host_group_roster(pool.get_ref(), user_id).await;
+    // badge issuance above.
+    mark_roster_dirty(pool.get_ref()).await;
     // Approval/rejection is surfaced to the lawyer via the existing
     // GET /api/lawyers/approval-status polling. The former Nostr NIP-04
     // DM notification was removed with the relay-based chat.
@@ -1511,7 +1510,7 @@ pub(crate) async fn perform_link(
         watermark::issue_on_approval(pool, old_id, &new_npub, submission_id).await;
         attempt_account_badge(pool, &new_npub, "lawyer").await;
     }
-    sync_host_group_roster(pool, old_id).await;
+    mark_roster_dirty(pool).await;
 
     Ok(LinkOutcome {
         old_id,

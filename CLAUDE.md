@@ -222,7 +222,6 @@ repo, because these are the traps this codebase actually sets:
   Dashboard share almost no context. Carrying one into the next pays for it on every
   later message. `/compact` at natural breakpoints. A session idle over an hour
   re-bills its whole context: suggest `/compact` or `/clear` before resuming.
-- **Match the model to the phase** (see Models) with `/model` and `/effort`.
 - **Send verbose output to a subagent.** Log analysis and long test runs belong in a
   subagent whose context is thrown away, with only the answer coming back.
 - **Prefer the CLI to an MCP server.** `gh` and `psql` are already here and cost
@@ -269,15 +268,13 @@ stop and ask which wins. An explicit instruction from me outranks them all.
   the current small step, start nothing new): **Goal** (one line), **Done**
   (finished and validated), **Left** (in order), **Files**, **Next step** (the
   exact first action).
-- **4:30 PM:** if the task is not done, stop for the day and give the daily
-  update. Never rush, or call a task done, to meet the cutoff.
 
 ### Planning
 
 - **Plan mode:** a new task, or a request to plan, starts in plan mode. If we
   are not in it, stop and ask me to switch.
 - **Simple-task exception:** a typo, a one-line fix, or a small one-file change
-  with no design decision skips plan mode and the model rules, in any mode.
+  with no design decision skips plan mode, in any mode.
   Stop, say in one line what you will change, ask *"This task looks simple. We
   will proceed once you confirm it is."* and wait. If I say it is not simple,
   the normal rules apply.
@@ -285,8 +282,8 @@ stop and ask which wins. An explicit instruction from me outranks them all.
   ambiguity needs clarifying.
 - **Options:** with more than one reasonable approach, list 2–3 with pros and
   cons and recommend one. With only one, say so in one line.
-- **Plan contents**, proportional to the task and written so Opus 5.5 at medium
-  can implement without design decisions: Approach and why; Files and what changes
+- **Plan contents**, proportional to the task and written so it
+  can be implemented without design decisions: Approach and why; Files and what changes
   in each; Interfaces (signatures, types, API shapes); Tests, written first, by
   name and expected behaviour; Pros; Cons; Edge cases and their behaviour; Out
   of scope; Done when (which checks pass); Risks. For each uncertain point,
@@ -297,16 +294,6 @@ stop and ask which wins. An explicit instruction from me outranks them all.
   a planned file, and work order within a step are yours to decide.
 - **Stay in scope:** unrelated improvements, refactors, cleanup, dependencies
   and features need my approval; treat them as a separate task.
-
-### Models
-
-- **Opus 5.5, high effort** plans, investigates and reasons; **Opus 5.5, medium
-  effort** implements; **Sonnet 5.5** runs the tests, as a subagent (no per-run
-  approval needed). Wrong model or effort for the phase: stop and ask me to
-  switch. Never switch silently; if one is unavailable, say so.
-- Drop to medium once, right after plan approval; back to high only when the
-  approved plan must change.
-- **Haiku 5.5** for Explore and data-gathering subagents (pass `model: haiku`).
 
 ### Ambiguity
 
@@ -343,17 +330,5 @@ actually done and every check that could not be run.
 
 ### Subagents
 
-- Spawn one only with my explicit approval, after saying why it is needed, its
-  exact task, and why doing it directly is worse.
-- 0 for simple work or a single file; 1 for focused research or independent
-  review; 2 at once only for genuinely parallel work with both approved; more
-  only if I approve. Keep each scoped to the current task, and verify its
-  output before using it.
-
-### Reporting
-
-- **Daily update** at the end of the day: only Completed, In Progress,
-  Blockers, Next Step, short and in plain English someone who doesn't read code
-  can follow.
-- **Friday:** instead of the daily update, a demo-ready summary of the week's
-  completed, validated work, in the same plain English.
+- Use them as the work needs; keep each scoped to the current task, and verify
+  its output before using it.

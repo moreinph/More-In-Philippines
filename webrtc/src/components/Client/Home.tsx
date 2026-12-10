@@ -58,6 +58,7 @@ import CalendarMonthOutlinedIcon from '@mui/icons-material/CalendarMonthOutlined
 import HighlightOffOutlinedIcon from '@mui/icons-material/HighlightOffOutlined';
 import * as geohash from 'ngeohash';
 import api from '../Utils/apiClient';
+import { showAlert } from '../Utils/AlertContext';
 import { usePracticeAreas } from '../Utils/practiceAreas';
 import { useGeolocation, type GeolocationStatus } from '../Utils/useGeolocation';
 import VerifiedBadge from '../Utils/VerifiedBadge';
@@ -81,6 +82,29 @@ import { usePageTitle } from '../Chat/unreadTitle';
 // GET /db_api/practice_areas (see Utils/practiceAreas.ts). 'all' is the "no filter" sentinel.
 type PracticeArea = string;
 const ALL_AREAS = 'all';
+/** The directory's largest page (`LAWYER_PAGE_MAX` in database_query.rs). */
+const LAWYER_PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 300;
+
+interface DirectoryLawyer {
+  id: number;
+  npub: string;
+  has_badge?: boolean;
+  nostr_display_name?: string | null;
+  verified_name?: string | null;
+}
+
+interface LawyerDirectoryPage {
+  items: DirectoryLawyer[];
+  total: number;
+}
+
+const lawyerPageParams = (area: string, q: string, offset: number) => ({
+  ...(area === ALL_AREAS ? {} : { specialization: area }),
+  limit: LAWYER_PAGE_SIZE,
+  offset,
+  ...(q ? { q } : {}),
+});
 
 // Real lawyer record — mirrors the former lawyers directory's shape (the only
 // fields actually backed by `/db_api/lawyers` + Nostr kind-0 enrichment).
@@ -100,6 +124,15 @@ interface Lawyer {
   /** Whether this lawyer has an active (non-revoked) verified-lawyer badge (`account_badges`). */
   hasBadge?: boolean;
 }
+
+const toRosterLawyer = (l: DirectoryLawyer): Lawyer => ({
+  id: String(l.id),
+  npub: l.npub,
+  name: directoryLawyerName(l),
+  legalName: legalNameOf(l),
+  image: '',
+  hasBadge: l.has_badge,
+});
 
 export interface Consultation {
   id: string;
@@ -1322,6 +1355,13 @@ function CHome() {
   const [lawyers, setLawyers] = useState<Lawyer[]>(() => loadCachedLawyers());
   const [isLawyersLoading, setIsLawyersLoading] = useState(() => loadCachedLawyers().length === 0);
   const [lawyersError, setLawyersError] = useState<string | null>(null);
+  // The directory is fetched a page at a time: a Host can create thousands of lawyers at once,
+  // and the whole list in one answer froze this page on phones.
+  const [lawyersTotal, setLawyersTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [serverQuery, setServerQuery] = useState('');
+  // Bumped by every fresh fetch, so a Load more answer for an older search or filter is dropped.
+  const rosterGenerationRef = useRef(0);
   // Real per-lawyer room state, keyed by room_id (= lawyer.id, per the backend's
   // create_room_for_user convention). Powers the "Join conference" action on
   // each real LawyerCard — no fabricated room, only actual /db_api/rooms data.
@@ -1356,9 +1396,63 @@ function CHome() {
   // loadCachedLawyers() seeds `lawyers` with on mount -- the cache is always the unfiltered
   // roster by the same invariant this ref now enforces.
   const lawyersFetchedForRef = useRef<PracticeArea>(ALL_AREAS);
+  // A searched roster is never cached either, by the same rule as a filtered one.
+  const fetchedWithQueryRef = useRef(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setServerQuery(query.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  // Resolved through the shared cached reader rather than a pool opened here.
+  //
+  // Two things that fixes. It read `meta.displayName || meta.name || meta.username` and
+  // never `display_name`/`DisplayName`, so any lawyer who published through a Nostr
+  // extension stayed a raw npub — on the first screen every client sees. And it queried
+  // DEFAULT_RELAYS directly, bypassing the profile cache, so each visit re-resolved
+  // names the app already had.
+  //
+  // Because this is the most-visited surface, routing it through the cache also warms it
+  // for everywhere else: booking, the screening picker and chat now start with the names
+  // already in hand instead of resolving them again.
+  //
+  // One batched lookup, not one per lawyer: N simultaneous requests are refused by public
+  // relays ("too many concurrent REQs"), which left the refused lawyers as raw npubs.
+  const enrichFromRelays = async (entries: Lawyer[], stillWanted: () => boolean) => {
+    try {
+      const hexByNpub = new Map<string, string>();
+      for (const l of entries) {
+        const hex = convertToHex(l.npub!);
+        if (hex) hexByNpub.set(l.npub!, hex);
+      }
+      const profiles = await fetchMetadataMany([...hexByNpub.values()]);
+      if (!stillWanted()) return;
+      setLawyers(prev =>
+        keepUnchanged(
+          prev,
+          prev.map(entry => {
+            const meta = entry.npub ? profiles.get(hexByNpub.get(entry.npub) ?? '') : undefined;
+            if (!meta) return entry;
+            return {
+              ...entry,
+              name: entry.legalName ?? displayNameFromMetadata(meta) ?? entry.name,
+              image: meta.picture || entry.image,
+              about: sanitizeBio(meta.about || entry.about),
+              address: meta.address || entry.address,
+              geohash: meta.geohash || entry.geohash,
+            };
+          }),
+        )
+      );
+    } catch {
+      // Unreachable relays leave the fallback names; that is not a roster failure.
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
-    const hadCache = isFirstFetchRef.current && selectedArea === ALL_AREAS && lawyers.length > 0;
+    rosterGenerationRef.current += 1;
+    const hadCache = isFirstFetchRef.current && selectedArea === ALL_AREAS && !serverQuery && lawyers.length > 0;
     isFirstFetchRef.current = false;
 
     const fetchLawyers = async () => {
@@ -1367,19 +1461,12 @@ function CHome() {
         setLawyersError(null);
       }
       try {
-        const params = selectedArea === ALL_AREAS ? {} : { specialization: selectedArea };
-        const resp = await api.get('/db_api/lawyers', { params });
+        const resp = await api.get<LawyerDirectoryPage>('/db_api/lawyers', {
+          params: lawyerPageParams(selectedArea, serverQuery, 0),
+        });
         if (cancelled) return;
-        const raw: { id: number; npub: string; has_badge?: boolean; nostr_display_name?: string | null; verified_name?: string | null }[] = resp.data ?? [];
-
-        const initial: Lawyer[] = raw.map(l => ({
-          id: String(l.id),
-          npub: l.npub,
-          name: directoryLawyerName(l),
-          legalName: legalNameOf(l),
-          image: '',
-          hasBadge: l.has_badge,
-        }));
+        const initial = (resp.data.items ?? []).map(toRosterLawyer);
+        setLawyersTotal(resp.data.total ?? initial.length);
         // The profile fields come from the relays, not this reply: starting from `''` blanked
         // every photo the cache had already put on screen, to be fetched again a moment later.
         setLawyers(prev => {
@@ -1394,49 +1481,8 @@ function CHome() {
         });
         setIsLawyersLoading(false);
         lawyersFetchedForRef.current = selectedArea;
-
-        // Resolved through the shared cached reader rather than a pool opened here.
-        //
-        // Two things that fixes. It read `meta.displayName || meta.name || meta.username` and
-        // never `display_name`/`DisplayName`, so any lawyer who published through a Nostr
-        // extension stayed a raw npub — on the first screen every client sees. And it queried
-        // DEFAULT_RELAYS directly, bypassing the profile cache, so each visit re-resolved
-        // names the app already had.
-        //
-        // Because this is the most-visited surface, routing it through the cache also warms it
-        // for everywhere else: booking, the screening picker and chat now start with the names
-        // already in hand instead of resolving them again.
-        //
-        // One batched lookup, not one per lawyer: N simultaneous requests are refused by public
-        // relays ("too many concurrent REQs"), which left the refused lawyers as raw npubs.
-        try {
-          const hexByNpub = new Map<string, string>();
-          for (const l of initial) {
-            const hex = convertToHex(l.npub!);
-            if (hex) hexByNpub.set(l.npub!, hex);
-          }
-          const profiles = await fetchMetadataMany([...hexByNpub.values()]);
-          if (cancelled) return;
-          setLawyers(prev =>
-            keepUnchanged(
-              prev,
-              prev.map(entry => {
-                const meta = entry.npub ? profiles.get(hexByNpub.get(entry.npub) ?? '') : undefined;
-                if (!meta) return entry;
-                return {
-                  ...entry,
-                  name: entry.legalName ?? displayNameFromMetadata(meta) ?? entry.name,
-                  image: meta.picture || entry.image,
-                  about: sanitizeBio(meta.about || entry.about),
-                  address: meta.address || entry.address,
-                  geohash: meta.geohash || entry.geohash,
-                };
-              }),
-            )
-          );
-        } catch {
-          // Unreachable relays leave the fallback names; that is not a roster failure.
-        }
+        fetchedWithQueryRef.current = serverQuery !== '';
+        await enrichFromRelays(initial, () => !cancelled);
       } catch {
         if (!cancelled) {
           if (!hadCache) {
@@ -1452,9 +1498,31 @@ function CHome() {
       cancelled = true;
     };
     // hadCache and isFirstFetchRef intentionally read a snapshot rather than
-    // being listed as deps — only `selectedArea` should retrigger this fetch.
+    // being listed as deps — only the filter and the search should retrigger this fetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedArea]);
+  }, [selectedArea, serverQuery]);
+
+  const loadMoreLawyers = async () => {
+    const generation = rosterGenerationRef.current;
+    setLoadingMore(true);
+    try {
+      const resp = await api.get<LawyerDirectoryPage>('/db_api/lawyers', {
+        params: lawyerPageParams(selectedArea, serverQuery, lawyers.length),
+      });
+      if (generation !== rosterGenerationRef.current) return;
+      const more = (resp.data.items ?? []).map(toRosterLawyer);
+      setLawyersTotal(resp.data.total ?? lawyersTotal);
+      setLawyers(prev => {
+        const have = new Set(prev.map(l => l.id));
+        return [...prev, ...more.filter(l => !have.has(l.id))];
+      });
+      await enrichFromRelays(more, () => generation === rosterGenerationRef.current);
+    } catch {
+      showAlert('Could not load more lawyers. Please try again.', 'danger');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Keep the session cache in sync with every roster update (initial fetch,
   // each Nostr enrichment event, and the distance re-sort below) so the next
@@ -1465,7 +1533,7 @@ function CHome() {
   // Guarded on which fetch produced `lawyers` (lawyersFetchedForRef), not on the live
   // `selectedArea` state -- see that ref's own comment for why (P12).
   useEffect(() => {
-    if (lawyers.length > 0 && lawyersFetchedForRef.current === ALL_AREAS) {
+    if (lawyers.length > 0 && lawyersFetchedForRef.current === ALL_AREAS && !fetchedWithQueryRef.current) {
       persistCachedLawyers(lawyers);
     }
   }, [lawyers]);
@@ -1524,7 +1592,12 @@ function CHome() {
   // narrows that by name here, without another request.
   const normalizedQuery = query.trim().toLowerCase();
   const filteredLawyers = useMemo(
-    () => (normalizedQuery ? sortedLawyers.filter(l => l.name.toLowerCase().includes(normalizedQuery)) : sortedLawyers),
+    () =>
+      normalizedQuery
+        ? sortedLawyers.filter(
+            l => l.name.toLowerCase().includes(normalizedQuery) || !!l.npub?.toLowerCase().includes(normalizedQuery),
+          )
+        : sortedLawyers,
     [sortedLawyers, normalizedQuery],
   );
 
@@ -1610,8 +1683,8 @@ function CHome() {
             <Typography variant="caption" color="text.secondary">
               {isLawyersLoading
                 ? <Skeleton aria-hidden variant="rounded" animation={reduceMotion ? false : 'wave'} width={64} height={12} sx={{ borderRadius: '6px' }} />
-                : normalizedQuery
-                  ? `${rosterCount} of ${lawyers.length} attorneys`
+                : normalizedQuery || lawyers.length < lawyersTotal
+                  ? `${rosterCount} of ${Math.max(lawyersTotal, lawyers.length)} attorneys`
                   : `${rosterCount} ${rosterCount === 1 ? 'attorney' : 'attorneys'}`}
             </Typography>
           </Box>
@@ -1933,6 +2006,13 @@ function CHome() {
               Lawyer {currentCard + 1} of {rosterCount}
             </Box>
           </>
+        )}
+        {!isLawyersLoading && !lawyersError && lawyers.length < lawyersTotal && (
+          <Box sx={{ display: 'flex', justifyContent: 'center', mt: 2 }}>
+            <Button variant="outlined" onClick={loadMoreLawyers} disabled={loadingMore} sx={{ textTransform: 'none' }}>
+              Load more lawyers
+            </Button>
+          </Box>
         )}
       </Box>
 

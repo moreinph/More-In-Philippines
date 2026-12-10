@@ -30,6 +30,11 @@ interface LawyerApiRow {
   years_of_practice?: number | null;
 }
 
+interface LawyerDirectoryPage {
+  items: LawyerApiRow[];
+  total: number;
+}
+
 interface LawyerOption {
   npub: string;
   name: string;
@@ -47,6 +52,9 @@ interface LawyerOption {
 }
 
 const AVATAR = 36;
+/** The directory's largest page (`LAWYER_PAGE_MAX` in database_query.rs). */
+const LAWYER_PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 300;
 const PREVIEW_AVATAR = 72;
 const LIST_WIDTH = 340;
 const MAX_AREAS = 2;
@@ -288,21 +296,22 @@ export default function NewMessageDialog({ open, onClose, onPick, startingNpub, 
   const [lawyers, setLawyers] = useState<LawyerOption[]>([]);
   const [phase, setPhase] = useState<"loading" | "error" | "ready">("loading");
   const [query, setQuery] = useState("");
+  const [serverQuery, setServerQuery] = useState("");
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [selectedNpub, setSelectedNpub] = useState<string | null>(null);
   const loadedRef = useRef(false);
+  const loadedQueryRef = useRef("");
+  // Bumped by every fresh load, so a Load more answer for an older search is dropped.
+  const generationRef = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
-  const loadLawyers = useCallback(async () => {
-    setPhase("loading");
-    try {
-      const { data } = await api.get<LawyerApiRow[]>("/db_api/lawyers");
-      const rows = (data ?? []).filter((l) => l.npub);
-      // Sorted once, here: names that arrive from Nostr below fill in without reordering, so a
-      // row never moves out from under the pointer.
-      setLawyers(rows.map(toOption).sort(namedFirst));
-      setPhase("ready");
-      loadedRef.current = rows.length > 0;
+  useEffect(() => {
+    const t = setTimeout(() => setServerQuery(query.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [query]);
 
+  const enrich = useCallback(async (rows: LawyerApiRow[], stillWanted: () => boolean) => {
       // One batched lookup: a request per lawyer is refused by public relays.
       const hexByNpub = new Map<string, string>();
       for (const l of rows) {
@@ -310,7 +319,7 @@ export default function NewMessageDialog({ open, onClose, onPick, startingNpub, 
         if (hex) hexByNpub.set(l.npub, hex);
       }
       const profiles = await fetchMetadataMany([...hexByNpub.values()]).catch(() => null);
-      if (!profiles) return;
+      if (!profiles || !stillWanted()) return;
       setLawyers((prev) =>
         prev.map((o) => {
           const meta = profiles.get(hexByNpub.get(o.npub) ?? "");
@@ -332,16 +341,73 @@ export default function NewMessageDialog({ open, onClose, onPick, startingNpub, 
           };
         }),
       );
-    } catch {
-      setPhase("error");
-    }
   }, []);
+
+  // One page at a time, searched on the server: a Host can create thousands of lawyers at once,
+  // and the whole directory in one answer froze this dialog on phones.
+  const fetchPage = useCallback(
+    (offset: number, q: string) =>
+      api.get<LawyerDirectoryPage>("/db_api/lawyers", {
+        params: { limit: LAWYER_PAGE_SIZE, offset, ...(excludeNpub ? { exclude: excludeNpub } : {}), ...(q ? { q } : {}) },
+      }),
+    [excludeNpub],
+  );
+
+  const loadLawyers = useCallback(async (q: string = serverQuery) => {
+    const generation = ++generationRef.current;
+    const stillWanted = () => generation === generationRef.current;
+    setPhase("loading");
+    try {
+      const { data } = await fetchPage(0, q);
+      if (!stillWanted()) return;
+      const rows = (data.items ?? []).filter((l) => l.npub);
+      // Sorted once, here: names that arrive from Nostr below fill in without reordering, so a
+      // row never moves out from under the pointer.
+      setLawyers(rows.map(toOption).sort(namedFirst));
+      setTotal(data.total ?? rows.length);
+      setPhase("ready");
+      loadedRef.current = rows.length > 0;
+      loadedQueryRef.current = q;
+      await enrich(rows, stillWanted);
+    } catch {
+      if (stillWanted()) setPhase("error");
+    }
+  }, [enrich, fetchPage, serverQuery]);
+
+  const loadMore = async () => {
+    const generation = generationRef.current;
+    const stillWanted = () => generation === generationRef.current;
+    setLoadingMore(true);
+    try {
+      const { data } = await fetchPage(lawyers.length, loadedQueryRef.current);
+      if (!stillWanted()) return;
+      const rows = (data.items ?? []).filter((l) => l.npub);
+      setTotal(data.total ?? total);
+      // Only the new page is sorted, so the rows already on screen stay where they are.
+      setLawyers((prev) => {
+        const have = new Set(prev.map((l) => l.npub));
+        return [...prev, ...rows.map(toOption).filter((o) => !have.has(o.npub)).sort(namedFirst)];
+      });
+      await enrich(rows, stillWanted);
+    } catch {
+      // The rows already listed stay usable; the button stays for another try.
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Refetched on every open until a non-empty roster arrives, so a lawyer approved while the
   // client was on this page still appears; a failed load is retried on the next open too.
   useEffect(() => {
     if (open && !loadedRef.current) void loadLawyers();
-  }, [open, loadLawyers]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // A new search goes to the server, which also finds lawyers no loaded page holds.
+  useEffect(() => {
+    if (open && phase !== "loading" && serverQuery !== loadedQueryRef.current) void loadLawyers(serverQuery);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverQuery]);
 
   const needle = query.trim().toLowerCase();
   const others = useMemo(() => lawyers.filter((l) => l.npub !== excludeNpub), [lawyers, excludeNpub]);
@@ -470,7 +536,7 @@ export default function NewMessageDialog({ open, onClose, onPick, startingNpub, 
               <Alert
                 severity="error"
                 action={
-                  <Button size="small" color="error" onClick={() => void loadLawyers()}>
+                  <Button size="small" color="error" onClick={() => void loadLawyers(serverQuery)}>
                     Retry
                   </Button>
                 }
@@ -479,13 +545,13 @@ export default function NewMessageDialog({ open, onClose, onPick, startingNpub, 
               </Alert>
             )}
 
-            {phase === "ready" && others.length === 0 && (
+            {phase === "ready" && others.length === 0 && !loadedQueryRef.current && (
               <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: "center" }}>
                 No lawyers are available to message right now.
               </Typography>
             )}
 
-            {phase === "ready" && others.length > 0 && visible.length === 0 && (
+            {phase === "ready" && (others.length > 0 || !!loadedQueryRef.current) && visible.length === 0 && (
               <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: "center", wordBreak: "break-word" }}>
                 No lawyers match "{query.trim()}".
               </Typography>
@@ -504,6 +570,14 @@ export default function NewMessageDialog({ open, onClose, onPick, startingNpub, 
                   </li>
                 ))}
               </Stack>
+            )}
+
+            {phase === "ready" && lawyers.length < total && (
+              <Box sx={{ display: "flex", justifyContent: "center", py: 1.5 }}>
+                <Button size="small" variant="outlined" onClick={() => void loadMore()} disabled={loadingMore} sx={{ textTransform: "none" }}>
+                  Load more lawyers
+                </Button>
+              </Box>
             )}
           </Box>
         </Box>

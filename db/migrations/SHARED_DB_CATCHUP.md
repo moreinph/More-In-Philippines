@@ -906,3 +906,18 @@ Backup first: `~/db_backups/shared_auto_db_20261119_1518_pre110-137.dump` (opera
 missing file, in number order, with
 `psql "$SHARED" -v ON_ERROR_STOP=1 --single-transaction -f db/migrations/<file>.sql`. All 13 succeeded, and the checks
 above all read present afterwards. 112 was left out on purpose.
+
+## Applied to shared 2026-11-20: 138 (before its PR merged)
+
+Applied ahead of the merge of `pr/dev2-20261120-2` so `npm run dev` against shared can open guest links: without the
+table, redeeming a link returned an internal server error (`42P01`, `room_guest_sessions` missing). 138 is additive (a
+new table; the old single-guest columns on `room_guest_links` stay), so code on `main` is unaffected.
+
+| Migration | Check on shared | Before |
+|---|---|---|
+| 138 | `room_guest_sessions` exists, with `room_guest_sessions_link_npub_key` and both indexes | missing |
+
+Backup first: `~/db_backups/shared_auto_db_20261120_1559_pre138.dump` (operator's machine, `pg_dump -Fc`). Then
+`psql "$SHARED" -v ON_ERROR_STOP=1 --single-transaction -f db/migrations/138_room_guest_sessions.sql` succeeded; the
+backfill copied the one open, used guest link into a session. The file is safe to re-run (`IF NOT EXISTS`,
+`ON CONFLICT DO NOTHING`), so if the PR renumbers it before merging, applying the renamed file to shared is harmless.

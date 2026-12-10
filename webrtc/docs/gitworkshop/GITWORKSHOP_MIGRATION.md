@@ -516,6 +516,9 @@ private repository on the `MoreInLaw` GitHub account:
 | `MoreInLaw-Online` | `MoreInLaw/MoreInLaw-Online` |
 | `MoreInLaw-Offline` (its main line is `main-dev`) | `MoreInLaw/MoreInLaw-Offline`, branch `main-dev` |
 | `MoreInLaw-Download` | `MoreInLaw/MoreInLaw.net` (since 2026-12-09; its GitHub-made LICENSE-only first commit was replaced once, by hand, the user's choice) |
+| `PerContribution` | `MoreInLaw/PerContribution` (since 2026-12-09) |
+| `Gemma4Abstraction` | `MoreInLaw/Gemma4Abstraction` (since 2026-12-09) |
+| `ContinuousProjectsGUI` | `MoreInLaw/ContinuousProjectsGUI` (since 2026-12-10) |
 
 - Only the main line (`main`, or the third word of a `GITHUB_BACKUP_REPOS`
   line); no other branch, tag or `history`.

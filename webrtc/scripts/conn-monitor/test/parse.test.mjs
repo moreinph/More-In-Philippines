@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseLine } from '../parse.mjs';
+import { parseLine, shortId } from '../parse.mjs';
 import * as F from './fixtures.mjs';
 
 test('parses_compact_conn_line', () => {
@@ -13,7 +13,7 @@ test('parses_compact_conn_line', () => {
   assert.equal(e.peer, '9c1e77ab');
   assert.equal(e.side, 'client');
   assert.equal(e.browser, 'chrome/131');
-  assert.equal(e.other, '22-17-b0');
+  assert.equal(e.other, 'b0aa1111');
   assert.equal(e.fields.state, 'connected');
   assert.equal(e.fields.verdict, 'connected-lan');
   assert.equal(e.fields.pair, 'host/host/udp');
@@ -36,7 +36,7 @@ test('parses_json_conn_line', () => {
   assert.equal(e.kind, 'conn');
   assert.equal(e.at, '2026-11-25T03:07:20.000000Z');
   assert.equal(e.level, 'INFO');
-  assert.equal(e.other, '22-17-b0');
+  assert.equal(e.other, 'b0aa1111');
   assert.equal(e.fields.verdict, 'connected-lan');
 });
 
@@ -63,7 +63,7 @@ test('parses_register_request_name_compact_and_json', () => {
 test('parses_registered_is_admin', () => {
   const e = parseLine(F.REGISTERED_A);
   assert.equal(e.kind, 'registered');
-  assert.equal(e.peer, '22-17-b0');
+  assert.equal(e.peer, 'b0aa1111');
   assert.equal(e.isAdmin, true);
 });
 
@@ -78,7 +78,7 @@ test('parses_unregistered', () => {
 test('parses_audio_health_other_line_rtt_loss_share', () => {
   const e = parseLine(F.AUDIO_A);
   assert.equal(e.kind, 'audio');
-  assert.equal(e.peer, '22-17-b0');
+  assert.equal(e.peer, 'b0aa1111');
   assert.equal(e.other, '9c1e77ab');
   assert.equal(e.rttMs, 40);
   assert.equal(e.lossPct, 0.2);
@@ -119,6 +119,15 @@ test('strips_terminal_colour_codes', () => {
   assert.equal(e.at, '2026-11-25T03:07:01.000000Z');
   assert.equal(e.level, 'INFO');
   assert.equal(e.name, 'Juan Cruz');
+});
+
+test('short_id_matches_server_validation_and_trailing_slice', () => {
+  assert.equal(shortId('12345-1733050000000-0f8fad5b-d9cb-469f-a165-70867728950e'), '7728950e');
+  assert.equal(shortId('abc123'), 'abc123');
+  assert.equal(shortId(''), '?');
+  assert.equal(shortId('npub1qyzzhe7gnjfnwyfthzazfw'), '?');
+  assert.equal(shortId('10.0.0.7 npub1abc'), '?');
+  assert.equal(shortId('peer_with_underscore'), '?');
 });
 
 test('ignores_unrelated_lines', () => {

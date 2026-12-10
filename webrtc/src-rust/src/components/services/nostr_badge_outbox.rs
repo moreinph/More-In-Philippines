@@ -9,19 +9,40 @@
 //! transient relay failure at approval time no longer permanently loses the publish.
 //! Revocation (`lawyer_revocation`) sets `revoked_at` and re-queues the row; the worker then
 //! publishes `status: revoked` for it.
+//!
+//! A badge stays `delivered` once any relay takes it (login renewal and the watermark re-send
+//! requeue only `delivered` rows); what each relay answered lives in
+//! `account_badge_relay_deliveries`. A new badge goes to one relay first (relay.snort.social while
+//! it has room); every other relay gets a copy on later sweeps, never faster than its own limit
+//! (`relay_policy`, `relay_pacer`), because noteguard relays IP-ban a server that keeps hitting it.
+//! Revocations take each relay's room first, so a revoked lawyer leaves relays before new ones arrive.
+//! One relay connection is kept for a whole drain and closed when the queue empties.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::PoisonError;
+use std::time::Instant;
 
 use rand::Rng;
 use sqlx::PgPool;
 use tracing::{error, info, warn};
 
+use nostr_sdk::Client;
+
 use crate::components::services::audit_log::{log_event, LogEventParams};
-use crate::components::services::nostr_badge::{
-    record_publish_success, try_publish_badge, BadgeError,
+use crate::components::services::badge_relay_delivery::{
+    claim_due_retries_for, copies_due, record_full_publish, record_relay, state_after, ClientSlot,
+    DueRetry, RelayState,
 };
+use crate::components::services::nostr_badge::{
+    connect_badge_relays, new_badge_client, record_publish_success, try_publish_badge,
+    try_publish_badge_to_relay, BadgeError,
+};
+use crate::components::services::org_relays::host_relays;
+use crate::components::services::relay_pacer::{classify, pacer};
+use crate::components::services::relay_policy::publish_order;
 
 const POLL_MS: u64 = 30_000;
+const COPY_POLL_MS: u64 = 5_000;
 const BATCH: i64 = 10;
 const MAX_ATTEMPTS: i32 = 8;
 /// Upper bound on the exponential backoff, so a long relay/config outage doesn't push a retry
@@ -79,16 +100,43 @@ async fn worker_loop(pool: PgPool, poll_ms: u64, batch: i64, max_attempts: i32) 
         Err(e) => error!("[nostr_badge_outbox] failed to reset stranded in_flight rows: {e}"),
     }
 
+    let mut slot = ClientSlot::default();
     loop {
-        match sweep(&pool, batch, max_attempts, poll_ms).await {
-            Ok(0) => tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await,
+        match sweep(&pool, &mut slot, batch, max_attempts, poll_ms).await {
+            Ok(0) => {
+                if copies_due(&pool).await.unwrap_or(false) {
+                    tokio::time::sleep(std::time::Duration::from_millis(COPY_POLL_MS.min(poll_ms)))
+                        .await;
+                    continue;
+                }
+                release(&mut slot).await;
+                tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await
+            }
             Ok(_) => {}
             Err(e) => {
                 error!("[nostr_badge_outbox] sweep failed: {e}");
+                release(&mut slot).await;
                 tokio::time::sleep(std::time::Duration::from_millis(poll_ms * 2)).await;
             }
         }
     }
+}
+
+/// The queue is empty: close the relay connections until there is work again.
+async fn release(slot: &mut ClientSlot<Client>) {
+    if let Some(client) = slot.take() {
+        client.disconnect().await.ok();
+    }
+}
+
+/// The drain's client, connecting it on first use.
+async fn drain_client(slot: &mut ClientSlot<Client>) -> Result<&Client, BadgeError> {
+    if slot.is_empty() {
+        let client = new_badge_client()?;
+        connect_badge_relays(&client).await;
+        slot.ensure(|| client);
+    }
+    slot.get().ok_or(BadgeError::Unconfigured)
 }
 
 async fn reset_stranded_in_flight(pool: &PgPool) -> Result<u64, sqlx::Error> {
@@ -101,27 +149,28 @@ async fn reset_stranded_in_flight(pool: &PgPool) -> Result<u64, sqlx::Error> {
     Ok(result.rows_affected())
 }
 
-/// Claims up to `batch` due rows, publishes each one, and writes the outcome back. Returns the
-/// number of rows claimed this cycle so the caller can poll immediately instead of sleeping when
-/// there's more work queued.
-async fn sweep(
-    pool: &PgPool,
-    batch: i64,
-    max_attempts: i32,
-    poll_ms: u64,
-) -> Result<usize, sqlx::Error> {
-    // Nothing to sign with or publish to: leave every pending badge untouched (no claim, no
-    // writes, no per-row warning) until the Host is configured. Without this the sweep claimed
-    // the batch, found it unconfigured, put it back as immediately due, and -- having "done"
-    // a batch -- looped again without sleeping: a warning every ~200ms and constant writes.
-    if !badge_publishing_configured() {
-        if !UNCONFIGURED_LOGGED.swap(true, Ordering::Relaxed) {
-            info!("[nostr_badge_outbox] badge publishing not configured -- pending badges wait until HOST_OPERATOR_NSEC is set");
-        }
-        return Ok(0);
-    }
+enum Work {
+    Publish(BadgeRow),
+    Copy(DueRetry),
+}
 
-    let rows: Vec<BadgeRow> = sqlx::query_as(
+/// A revoked lawyer must leave every relay before anyone new arrives: during a claim wave, new
+/// badges' first sends fall through to every relay once snort is full and would take all their
+/// room, so revocations go first and new badges before the remaining copies.
+fn sweep_order(rows: Vec<BadgeRow>, retries: Vec<DueRetry>) -> Vec<Work> {
+    let (revoked_rows, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.revoked);
+    let (revoked_copies, copies): (Vec<_>, Vec<_>) = retries.into_iter().partition(|c| c.revoked);
+    revoked_rows
+        .into_iter()
+        .map(Work::Publish)
+        .chain(revoked_copies.into_iter().map(Work::Copy))
+        .chain(rows.into_iter().map(Work::Publish))
+        .chain(copies.into_iter().map(Work::Copy))
+        .collect()
+}
+
+async fn claim_badges(pool: &PgPool, batch: i64) -> Result<Vec<BadgeRow>, sqlx::Error> {
+    sqlx::query_as(
         "UPDATE account_badges SET
             nostr_delivery_status = 'in_flight',
             nostr_last_attempt_at = NOW(),
@@ -138,7 +187,7 @@ async fn sweep(
                         WHERE COALESCE(n.retired_npub, n.npub) = COALESCE(b.retired_npub, b.npub)
                           AND n.badge_type = 'lawyer'
                           AND (n.revoked_at IS NULL OR n.id > b.id)))
-             ORDER BY b.nostr_next_attempt_at
+             ORDER BY (b.revoked_at IS NOT NULL) DESC, b.nostr_next_attempt_at
              LIMIT $1
              FOR UPDATE OF b SKIP LOCKED
          )
@@ -148,30 +197,160 @@ async fn sweep(
     )
     .bind(batch)
     .fetch_all(pool)
-    .await?;
+    .await
+}
 
-    if rows.is_empty() {
+/// Claims up to `batch` due rows, publishes each one, and writes the outcome back. Returns the
+/// number of rows claimed this cycle so the caller can poll immediately instead of sleeping when
+/// there's more work queued.
+async fn sweep(
+    pool: &PgPool,
+    slot: &mut ClientSlot<Client>,
+    batch: i64,
+    max_attempts: i32,
+    poll_ms: u64,
+) -> Result<usize, sqlx::Error> {
+    // Nothing to sign with or publish to: leave every pending badge untouched (no claim, no
+    // writes, no per-row warning) until the Host is configured. Without this the sweep claimed
+    // the batch, found it unconfigured, put it back as immediately due, and -- having "done"
+    // a batch -- looped again without sleeping: a warning every ~200ms and constant writes.
+    if !badge_publishing_configured() {
+        if !UNCONFIGURED_LOGGED.swap(true, Ordering::Relaxed) {
+            info!("[nostr_badge_outbox] badge publishing not configured -- pending badges wait until HOST_OPERATOR_NSEC is set");
+        }
         return Ok(0);
     }
-    let count = rows.len();
 
-    for row in rows {
-        deliver_one(pool, row, max_attempts, poll_ms).await;
+    let rows = claim_badges(pool, batch).await?;
+
+    // Delivered in `sweep_order`. A relay that missed an earlier badge is never retried inline, where a dead relay would add its timeout to every badge.
+    let retries = claim_ready_retries(pool, batch).await?;
+    if rows.is_empty() && retries.is_empty() {
+        return Ok(0);
+    }
+    let count = rows.len() + retries.len();
+
+    let client = match drain_client(slot).await {
+        Ok(c) => c,
+        Err(_) => {
+            for row in rows {
+                if let Err(e) = revert_to_pending_unconfigured(pool, row.id, poll_ms).await {
+                    error!(error = ?e, badge_id = row.id, "[nostr_badge_outbox] failed to revert unconfigured row to pending");
+                }
+            }
+            return Ok(count);
+        }
+    };
+
+    for work in sweep_order(rows, retries) {
+        match work {
+            Work::Publish(row) => deliver_one(pool, client, row, max_attempts, poll_ms).await,
+            Work::Copy(retry) => retry_relay(pool, client, retry, max_attempts).await,
+        }
         tokio::time::sleep(std::time::Duration::from_millis(INTER_REQUEST_PAUSE_MS)).await;
     }
 
     Ok(count)
 }
 
-async fn deliver_one(pool: &PgPool, row: BadgeRow, max_attempts: i32, poll_ms: u64) {
+/// Copies and retries due on each relay, at most as many as the relay has room for right now; a
+/// relay with no room is not touched, so its rows simply wait in the table.
+async fn claim_ready_retries(pool: &PgPool, batch: i64) -> Result<Vec<DueRetry>, sqlx::Error> {
+    let mut claimed = Vec::new();
+    // Each relay's room also counts the overall cap, which all relays share, so what one relay
+    // claims comes off the next one's.
+    let mut overall = pacer()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .available_overall(Instant::now()) as i64;
+    for relay in publish_order(&host_relays()) {
+        if overall <= 0 {
+            break;
+        }
+        let room = pacer()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .available(&relay, Instant::now()) as i64;
+        if room > 0 {
+            let due = claim_due_retries_for(pool, &relay, room.min(batch).min(overall)).await?;
+            overall -= due.len() as i64;
+            claimed.extend(due);
+        }
+    }
+    Ok(claimed)
+}
+
+async fn retry_relay(pool: &PgPool, client: &Client, retry: DueRetry, max_attempts: i32) {
+    // New badges in the same sweep may have used the room counted at claim time.
+    let room = pacer()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .try_take(&retry.relay_url, Instant::now());
+    if let Err(wait) = room {
+        let state = RelayState::Deferred {
+            attempts: retry.attempts,
+            wait_secs: wait.as_secs().max(1) as i64,
+        };
+        if let Err(e) = record_relay(pool, retry.badge_id, &retry.relay_url, state, None).await {
+            error!(error = ?e, badge_id = retry.badge_id, relay = %retry.relay_url, "[nostr_badge_outbox] failed to defer relay copy");
+        }
+        return;
+    }
+    let status = if retry.revoked { "revoked" } else { "active" };
+    let reviewed_override = retry.retired.then(|| retry.retired_reviewed_hash.clone());
+    let outcome = try_publish_badge_to_relay(
+        pool,
+        client,
+        &retry.npub,
+        status,
+        reviewed_override,
+        &retry.relay_url,
+    )
+    .await;
+    let error = match &outcome {
+        Ok(()) => None,
+        Err(BadgeError::Retryable(m) | BadgeError::Permanent(m)) => Some(m.as_str()),
+        // The key vanished mid-drain; leave the lease to run out rather than burn an attempt.
+        Err(BadgeError::Unconfigured | BadgeError::Paced(_)) => return,
+    };
+    if let Some(message) = error {
+        pacer()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .refused(&retry.relay_url, classify(message), Instant::now());
+    }
+    let state = state_after(retry.attempts, error, max_attempts);
+    if let Err(e) = record_relay(pool, retry.badge_id, &retry.relay_url, state, error).await {
+        error!(error = ?e, badge_id = retry.badge_id, relay = %retry.relay_url, "[nostr_badge_outbox] failed to record relay retry");
+    }
+}
+
+async fn deliver_one(
+    pool: &PgPool,
+    client: &Client,
+    row: BadgeRow,
+    max_attempts: i32,
+    poll_ms: u64,
+) {
     let status = if row.revoked { "revoked" } else { "active" };
     let reviewed_override = row.retired.then(|| row.retired_reviewed_hash.clone());
-    match try_publish_badge(pool, &row.npub, status, reviewed_override).await {
+    match try_publish_badge(pool, client, &row.npub, status, reviewed_override).await {
         Ok(published) => {
             let event_id = published.event_id.clone();
             if let Err(e) = record_publish_success(pool, row.id, &published).await {
                 error!(error = ?e, badge_id = row.id, "[nostr_badge_outbox] failed to record delivered badge");
                 return;
+            }
+            if let Err(e) = record_full_publish(
+                pool,
+                row.id,
+                &published.relays,
+                &published.copies,
+                max_attempts,
+            )
+            .await
+            {
+                error!(error = ?e, badge_id = row.id, "[nostr_badge_outbox] failed to record per-relay results");
             }
             log_event(
                 pool,
@@ -206,11 +385,18 @@ async fn deliver_one(pool: &PgPool, row: BadgeRow, max_attempts: i32, poll_ms: u
                 error!(error = ?e, badge_id = row.id, "[nostr_badge_outbox] failed to revert unconfigured row to pending");
             }
         }
+        Err(BadgeError::Paced(wait)) => {
+            // Every relay is at its limit: not a failure, so no attempt and no error.
+            let wait_ms = wait.as_millis().max(1_000) as u64;
+            if let Err(e) = revert_to_pending_unconfigured(pool, row.id, wait_ms).await {
+                error!(error = ?e, badge_id = row.id, "[nostr_badge_outbox] failed to put a paced badge back");
+            }
+        }
         Err(err) => {
             let (message, permanent) = match err {
                 BadgeError::Permanent(m) => (m, true),
                 BadgeError::Retryable(m) => (m, false),
-                BadgeError::Unconfigured => unreachable!("handled above"),
+                BadgeError::Unconfigured | BadgeError::Paced(_) => unreachable!("handled above"),
             };
             let attempts = row.nostr_delivery_attempts;
             let abandon = permanent || attempts >= max_attempts;
@@ -371,5 +557,115 @@ mod tests {
         assert!(backoff_secs(0) <= 2);
         assert!(backoff_secs(3) >= 8 && backoff_secs(3) <= 10);
         assert!(backoff_secs(20) <= MAX_BACKOFF_SECS);
+    }
+
+    fn row(id: i64, revoked: bool) -> BadgeRow {
+        BadgeRow {
+            id,
+            npub: format!("npub{id}"),
+            nostr_delivery_attempts: 1,
+            revoked,
+            retired: false,
+            retired_reviewed_hash: None,
+        }
+    }
+
+    fn copy(badge_id: i64, revoked: bool) -> DueRetry {
+        DueRetry {
+            badge_id,
+            relay_url: "wss://relay.damus.io".into(),
+            attempts: 0,
+            npub: format!("npub{badge_id}"),
+            revoked,
+            retired: false,
+            retired_reviewed_hash: None,
+        }
+    }
+
+    fn ids(work: &[Work]) -> Vec<(char, i64)> {
+        work.iter()
+            .map(|w| match w {
+                Work::Publish(r) => ('P', r.id),
+                Work::Copy(c) => ('C', c.badge_id),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn revocations_go_first_in_a_sweep() {
+        let work = sweep_order(
+            vec![row(1, false), row(2, true)],
+            vec![copy(3, false), copy(4, true)],
+        );
+        assert_eq!(ids(&work), [('P', 2), ('C', 4), ('P', 1), ('C', 3)]);
+    }
+
+    #[test]
+    fn sweep_order_keeps_due_order_within_a_group() {
+        let work = sweep_order(
+            vec![row(1, false), row(2, false)],
+            vec![copy(3, false), copy(4, false)],
+        );
+        assert_eq!(ids(&work), [('P', 1), ('P', 2), ('C', 3), ('C', 4)]);
+    }
+
+    /// Needs a Postgres with the schema loaded:
+    /// `DATABASE_URL=... cargo test --bins claim_badges_puts -- --ignored`
+    #[actix_web::test]
+    #[ignore]
+    async fn claim_badges_puts_revocations_first() {
+        let pool = PgPool::connect(&std::env::var("DATABASE_URL").expect("DATABASE_URL"))
+            .await
+            .unwrap();
+        // Everything else due would be claimed too; park it so only these two compete.
+        sqlx::query(
+            "UPDATE account_badges SET nostr_next_attempt_at = now() + interval '1 day'
+             WHERE nostr_delivery_status IN ('pending', 'failed')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut ids = Vec::new();
+        for (i, revoked) in [(0, false), (1, true)] {
+            let npub = format!("npub1revokefirst{i}");
+            sqlx::query("INSERT INTO users (npub) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(&npub)
+                .execute(&pool)
+                .await
+                .unwrap();
+            // dump.sql's id sequence trails its rows, so the id is picked here.
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO account_badges (id, npub, badge_type, badge_image,
+                     nostr_delivery_status, nostr_next_attempt_at, revoked_at)
+                 VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM account_badges), $1, 'lawyer', '',
+                         'pending', now() - make_interval(mins => 10 - $2),
+                         CASE WHEN $3 THEN now() END)
+                 RETURNING id",
+            )
+            .bind(&npub)
+            .bind(i)
+            .bind(revoked)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+
+        let claimed = claim_badges(&pool, 1).await.unwrap();
+        sqlx::query("DELETE FROM account_badges WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM users WHERE npub LIKE 'npub1revokefirst%'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(
+            claimed[0].id, ids[1],
+            "the newer but revoked badge is claimed first"
+        );
     }
 }

@@ -109,6 +109,8 @@ jobs:
       # Made up per leg, where GitHub reads its secrets: they guard nothing but this leg's
       # throwaway stack. POSTGRES_USER must be test_user, the role dump.sql's statements name.
       - name: Create env file for Docker Compose
+        env:
+          COLLECTION_FILE: ${{ matrix.collection }}
         run: |
           cat <<EOF > webrtc/.env
           POSTGRES_DB=autodrafter_test
@@ -120,7 +122,12 @@ jobs:
           AUTODRAFTER_SECRET=$(openssl rand -hex 32)
           CHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)
           PROBONO_CODE_HMAC_KEY=$(openssl rand -hex 32)
+          CLAIM_CODE_HMAC_KEY=$(openssl rand -hex 32)
           EOF
+          # Claims need roll linking on, but lawyer_verification.json checks it is off without the key.
+          if [ "$COLLECTION_FILE" = invites.json ]; then
+            echo "ROLL_NUMBER_HMAC_KEY=$(openssl rand -hex 32)" >> webrtc/.env
+          fi
 
       # From the collection's name rather than strategy.job-index, which act may not set.
       - name: Name this leg's Compose project
@@ -226,6 +233,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # A change to a file the More-In-Philippines strip edits must refresh the strip with it;
+      # otherwise the break surfaces only when the next release fails to reach the copy.
+      - name: Check the More-In-Philippines strip still applies
+        run: bash ../scripts/philippines/check-strip.sh
 
       # In place of GitHub's services:, which the coordinator refuses. On dind's own network, as
       # act runs the job: through a published port, sqlx got "unexpected response from

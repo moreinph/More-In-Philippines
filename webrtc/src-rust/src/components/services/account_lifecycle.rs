@@ -22,7 +22,7 @@ use tracing::error;
 
 use crate::components::errors::ApiError;
 use crate::components::services::audit_log::{log_event, LogEventParams};
-use crate::components::services::nostr_roster::sync_host_group_roster;
+use crate::components::services::nostr_roster::mark_roster_dirty;
 use crate::components::structs::auth::Claims;
 
 /// Tables where deleting the user would irreversibly lose *who did it*. Their FKs are
@@ -194,7 +194,7 @@ pub async fn deactivate_account(
     .await;
 
     if roster_eligible {
-        sync_host_group_roster(pool, actor.user_id).await;
+        mark_roster_dirty(pool).await;
     }
 
     Ok(())
@@ -239,7 +239,7 @@ pub async fn reactivate_account(
     .await;
 
     if roster_eligible {
-        sync_host_group_roster(pool, actor.user_id).await;
+        mark_roster_dirty(pool).await;
     }
 
     Ok(())

@@ -25,6 +25,10 @@ pub mod host_group_roster;
 pub mod host_identity;
 pub mod host_org_directory;
 pub mod host_registry;
+pub mod lawyer_batches;
+pub mod lawyer_claim;
+#[cfg(test)]
+mod lawyer_claim_db_tests;
 pub mod lawyer_cleanup_settings;
 pub mod lawyer_onboarding;
 pub mod lawyer_previous_account;

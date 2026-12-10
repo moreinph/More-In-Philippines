@@ -109,8 +109,10 @@ async fn main() -> std::io::Result<()> {
     }
 
     // Lawyers' own BTC-to-XBT bridges. Its first pass also catches up on payments that settled
-    // while the server was down.
-    if config.bridge_enabled {
+    // while the server was down. Always runs, even with BRIDGE_ENABLED off: the flag stops new
+    // bridge quotes, but a quote already paid must still be marked paid. With no open bridge
+    // rows a pass is one empty query.
+    {
         let db_clone = db.pool.clone();
         let poll = std::time::Duration::from_secs(config.bridge_poll_seconds);
         tokio::spawn(async move {

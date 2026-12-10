@@ -7,7 +7,11 @@ const STAMPED = /^(\d{4}-\d\d-\d\dT[\d:.]+Z?)\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+
 const FIELD = /([a-z_][a-z0-9_]*)=("((?:[^"\\]|\\.)*)"|[^\s|]+)/g;
 
 /** Same reduction as the server's `short_id`, so `peer_id` and `peer=` name the same person. */
-export const shortId = (s) => String(s).replace(/[^A-Za-z0-9-]/g, '').slice(0, 8);
+export const shortId = (s) => {
+  const v = String(s ?? '');
+  if (!v || v.includes('npub1') || !/^[A-Za-z0-9-]+$/.test(v)) return '?';
+  return v.slice(-8);
+};
 
 function fieldsOf(text) {
   const out = {};
@@ -44,7 +48,9 @@ function connWarns(head, body) {
   return head.signaling !== 'open'
     || (body.other !== undefined && body.other !== '-' && body.state !== 'connected')
     || body.room === 'absent'
-    || body.vdec === 'stuck';
+    || body.vdec === 'stuck'
+    || body.vplay === 'blank'
+    || body.vplay === 'paused';
 }
 
 function parseConn(base, msg) {
