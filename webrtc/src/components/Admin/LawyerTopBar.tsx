@@ -183,6 +183,7 @@ export default function LawyerTopBar({ activeTab }: { activeTab: LawyerTab | nul
           const meta = await fetchMetadata(convertToHex(npub) as string).catch(() => null);
           const name = (meta as { display_name?: string; name?: string } | null)?.display_name
             || (meta as { display_name?: string; name?: string } | null)?.name
+            || res.data.user?.verified_name
             || npub;
           if (mounted) {
             setDisplayName(name);

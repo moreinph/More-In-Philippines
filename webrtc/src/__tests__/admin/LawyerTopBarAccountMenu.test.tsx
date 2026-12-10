@@ -76,6 +76,20 @@ describe('LawyerTopBar account menu', () => {
     expect(await screen.findByText(/^Attorney ·/)).toBeInTheDocument();
   });
 
+  it('shows the name the Host entered when the lawyer has no profile yet', async () => {
+    const { fetchMetadata } = jest.requireMock('../../components/Utils/NostrUtilsGlobal');
+    (fetchMetadata as jest.Mock).mockResolvedValueOnce(null);
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/db_api/user') {
+        return Promise.resolve({ data: { user: { npub: 'npub1lawyerxxxxxxxxxxxx', verified_name: 'Ana Existing Key' } } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    renderTopBar();
+
+    expect(await screen.findByRole('button', { name: 'Ana Existing Key' })).toBeInTheDocument();
+  });
+
   describe('on a phone', () => {
     const realMatchMedia = window.matchMedia;
 
