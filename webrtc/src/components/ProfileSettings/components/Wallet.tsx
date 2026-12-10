@@ -2,7 +2,7 @@
 // store. When it fails, an offer, key or address is refused, and the check beside the fields
 // says why, or that the lawyer's node didn't answer. This runs when the user opens Profile, then
 // Wallet, presses Test offer, or saves.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Box, Typography, TextField, Button, Stack, InputAdornment, Divider, Chip } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutlined";
@@ -20,6 +20,7 @@ import { showAlert } from "../../Utils/AlertContext";
 import { paywallFetch } from "../../Utils/paywallClient";
 import { useIsEmbedded } from "../../../hooks/useAppNavigate";
 import XbtpayAccountBox from "./XbtpayAccountBox";
+import BridgeSettingsBox, { type BridgeSettingsHandle } from "./BridgeSettingsBox";
 
 // The paywall refuses a key with any other scope, so these are the whole list, not examples.
 const XBTPAY_KEY_PERMISSIONS = ["Create invoice", "View invoices", "View store settings"];
@@ -100,6 +101,7 @@ export default function WalletSettings({
 }: Props) {
   const embedded = useIsEmbedded();
   const [saving, setSaving] = useState(false);
+  const bridgeBox = useRef<BridgeSettingsHandle>(null);
   // Editable copy of the saved address; follows the parent's value whenever it (re)loads.
   const [onchainAddressInput, setOnchainAddressInput] = useState(onchainAddress ?? "");
   useEffect(() => {
@@ -178,6 +180,9 @@ export default function WalletSettings({
         setOfferCheck(check);
         if (!check.ok && check.code && BOLT12_BLOCKING_CODES.includes(check.code)) return;
       }
+      // The bridge saves to the paywall first: a refused bridge stops the whole save, as an
+      // unusable offer does, so the lawyer never sees "saved" over a bridge that wasn't.
+      if (isLawyer && bridgeBox.current && !(await bridgeBox.current.save())) return;
 
       const accountInfo = JSON.parse(localStorage.getItem("accountInfo") || "{}");
       const signerType = accountInfo.signerType;
@@ -515,6 +520,8 @@ export default function WalletSettings({
                 </Typography>
               )}
             </Box>
+
+            <BridgeSettingsBox ref={bridgeBox} />
 
             <Divider sx={{ my: 1 }} />
             <Typography variant="caption"

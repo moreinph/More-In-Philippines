@@ -15,13 +15,16 @@
 # name. setup:latest, which a firm's first install downloads, moves last and only for a stable
 # version, so a half-published or pre-release version is never what a new firm installs.
 #
-# Settings: those of deploy-lib.sh, plus PUBLIC_AR_HOST.
+# Settings: those of deploy-lib.sh, plus PUBLIC_AR_HOST and PUBLIC_IMAGES_PUBLISHER_SA, the account
+# it acts as: artifactregistry.reader on AR_HOST's repository, artifactregistry.writer on the public
+# one, and Token Creator on it for each maintainer who publishes. It holds nothing else.
 
 set -euo pipefail
 
 # shellcheck source=../deploy/deploy-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../deploy/deploy-lib.sh"
 PUBLIC_AR_HOST="${PUBLIC_AR_HOST:-}"
+PUBLIC_IMAGES_PUBLISHER_SA="${PUBLIC_IMAGES_PUBLISHER_SA:-}"
 IMAGES=(backend web yjs peerjs)
 
 repo="$TEAM_REPO" args=()
@@ -37,7 +40,7 @@ version="${args[0]}"
 [[ "$version" =~ $SEMVER ]] || die "\"$version\" is not a SemVer version (no leading v), such as 1.2.0 or 1.3.0-rc.1"
 tag="v$version"
 require_repo "$repo"
-require_settings AR_HOST PUBLIC_AR_HOST GCP_DEPLOY_SA GCP_PROJECT
+require_settings AR_HOST PUBLIC_AR_HOST PUBLIC_IMAGES_PUBLISHER_SA GCP_PROJECT
 require_tools git gcloud docker
 require_sign_in
 
@@ -57,7 +60,9 @@ git checkout -q --detach "$tag"
 [[ -f webrtc/Dockerfile.setup ]] ||
   die "$tag predates the Standard setup (no webrtc/Dockerfile.setup); nothing was published"
 
-act_as_cd_deployer
+# Not cd-deployer, which can also deploy production, so publishing needs no production rights. No
+# DEPLOY_AS_SELF bypass either: a personal account publishing would leave no trace that it was one.
+export CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT="$PUBLIC_IMAGES_PUBLISHER_SA"
 gcloud auth configure-docker "${AR_HOST%%/*}" --quiet
 [[ "${PUBLIC_AR_HOST%%/*}" == "${AR_HOST%%/*}" ]] || gcloud auth configure-docker "${PUBLIC_AR_HOST%%/*}" --quiet
 

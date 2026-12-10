@@ -67,7 +67,7 @@ fn db_error(e: sqlx::Error) -> HttpResponse {
     error_response(500, "DB_ERROR", "Something went wrong. Try again.")
 }
 
-async fn is_approved_lawyer(db: &Database, user_id: i32) -> Result<bool, sqlx::Error> {
+pub(crate) async fn is_approved_lawyer(db: &Database, user_id: i32) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar::<_, bool>(APPROVED_LAWYER_SQL)
         .bind(user_id)
         .fetch_one(&db.pool)

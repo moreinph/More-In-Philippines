@@ -498,6 +498,10 @@ impl BridgeClient {
         })
     }
 
+    pub fn url(&self) -> &str {
+        &self.base
+    }
+
     pub async fn info(&self) -> Result<BridgeInfo, BridgeError> {
         let req = self
             .http
@@ -569,6 +573,10 @@ impl RecvNodeClient {
         })
     }
 
+    pub fn url(&self) -> &str {
+        &self.base
+    }
+
     /// A plain BOLT11 for the lawyer's fee. Returns (bolt11, payment hash hex).
     pub async fn add_invoice(
         &self,
@@ -609,6 +617,41 @@ impl RecvNodeClient {
         Ok(parse_invoice_state(
             &send_json(req, "RECV_UNREACHABLE", "RECV_ERROR").await?,
         ))
+    }
+
+    /// The Wallet tab's Test: proves the address, certificate pin and key work without making
+    /// an invoice. A random hash is never found, so "unable to locate invoice" means the node
+    /// accepted the key. A key that can also read channel balances could spend, so it is refused:
+    /// MoreInLaw must only ever be able to make and read invoices.
+    pub async fn check_key(&self) -> Result<(), BridgeError> {
+        let hash = hex::encode(rand::random::<[u8; 32]>());
+        match self.lookup(&hash).await {
+            Ok(_) => {}
+            Err(e) if e.code == "RECV_ERROR" && e.message.contains("unable to locate invoice") => {}
+            Err(e) if e.code == "RECV_ERROR" => {
+                return Err(BridgeError::new(
+                    "RECV_KEY_REFUSED",
+                    format!(
+                        "The receiving node refused the invoice key ({}).",
+                        e.message
+                    ),
+                ))
+            }
+            Err(e) => return Err(e),
+        }
+        let req = self
+            .http
+            .get(format!("{}/v1/balance/channels", self.base))
+            .timeout(WATCH_TIMEOUT)
+            .header("Grpc-Metadata-macaroon", &self.macaroon_hex);
+        match send_json(req, "RECV_UNREACHABLE", "RECV_ERROR").await {
+            Ok(_) => Err(BridgeError::new(
+                "RECV_MACAROON_TOO_POWERFUL",
+                "This key can do more than make invoices. Bake an invoice-only key so MoreInLaw \
+                 can never spend from your node.",
+            )),
+            Err(_) => Ok(()),
+        }
     }
 
     /// Cancels an unpaid invoice so a late payment can't land after the row was closed.

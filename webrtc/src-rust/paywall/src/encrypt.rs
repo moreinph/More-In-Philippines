@@ -1,19 +1,23 @@
-//! Decrypt-at-rest for per-lawyer BTCPay API keys (AES-256-GCM).
+//! Encrypt/decrypt-at-rest for per-lawyer secrets (AES-256-GCM).
 //!
-//! The main backend encrypts a lawyer's BTCPay Greenfield API key with
-//! `CHAT_ENCRYPTION_KEY` and stores it in `users.btcpay_api_key_enc` laid out as
-//! `nonce(12 bytes) || ciphertext(+GCM tag)` (see the main crate's
-//! `components/services/message_crypto.rs` and migration 016). The paywall reads that
-//! column directly when creating an on-chain invoice on the lawyer's own store, so it
-//! needs to reverse the encryption here. This is decrypt-only — the paywall never
-//! writes keys.
+//! Every blob is laid out as `nonce(12 bytes) || ciphertext(+GCM tag)`, the same
+//! format the main backend writes (see the main crate's
+//! `components/services/message_crypto.rs` and migration 016).
+//!
+//! - **Decrypt:** the main backend encrypts a lawyer's BTCPay Greenfield API key and
+//!   stores it in `users.btcpay_api_key_enc`; the paywall reads that column directly
+//!   when creating an on-chain invoice on the lawyer's own store. The paywall also
+//!   decrypts the bridge code and invoice macaroon in `lawyer_bridge_settings`, and
+//!   NWC secrets (`services/nwc.rs`).
+//! - **Encrypt:** the paywall writes the lawyer's bridge code and invoice-only
+//!   macaroon itself when the lawyer saves bridge settings (`/bridge-settings`).
 //!
 //! The only secret is `CHAT_ENCRYPTION_KEY` (env, 64-char hex → 32 bytes), shared with
 //! the main backend. The nonce is not secret; it is stored alongside the ciphertext and
-//! only needs to be unique per encryption.
+//! must be unique per encryption, so every encryption draws a fresh random one.
 
 use aes_gcm::{
-    aead::{Aead, KeyInit},
+    aead::{Aead, AeadCore, KeyInit, OsRng},
     Aes256Gcm, Key, Nonce,
 };
 
@@ -28,6 +32,8 @@ pub enum EncryptError {
     KeyInvalid,
     /// Stored blob is shorter than the 12-byte nonce prefix, or auth/decrypt failed.
     DecryptFailed,
+    /// AES-GCM encryption failed.
+    EncryptFailed,
 }
 
 impl std::fmt::Display for EncryptError {
@@ -35,7 +41,8 @@ impl std::fmt::Display for EncryptError {
         let msg = match self {
             EncryptError::KeyMissing => "CHAT_ENCRYPTION_KEY not set",
             EncryptError::KeyInvalid => "CHAT_ENCRYPTION_KEY must be 64-char hex (32 bytes)",
-            EncryptError::DecryptFailed => "BTCPay key decryption failed",
+            EncryptError::DecryptFailed => "Key decryption failed",
+            EncryptError::EncryptFailed => "Key encryption failed",
         };
         write!(f, "{}", msg)
     }
@@ -54,8 +61,8 @@ pub fn load_key() -> Result<[u8; KEY_LEN], EncryptError> {
         .map_err(|_| EncryptError::KeyInvalid)
 }
 
-/// Decrypts a `nonce(12) || ciphertext` blob produced by the main backend, returning
-/// the plaintext API key. Never logs key or ciphertext material.
+/// Decrypts a `nonce(12) || ciphertext` blob (written by the main backend or by
+/// [`encrypt_api_key`]), returning the plaintext secret. Never logs key or ciphertext material.
 pub fn decrypt_api_key(key: &[u8; KEY_LEN], blob: &[u8]) -> Result<String, EncryptError> {
     if blob.len() <= NONCE_LEN {
         return Err(EncryptError::DecryptFailed);
@@ -69,6 +76,19 @@ pub fn decrypt_api_key(key: &[u8; KEY_LEN], blob: &[u8]) -> Result<String, Encry
         .map_err(|_| EncryptError::DecryptFailed)?;
 
     String::from_utf8(plaintext).map_err(|_| EncryptError::DecryptFailed)
+}
+
+/// Encrypts a secret into the `nonce(12) || ciphertext` layout the main backend writes,
+/// with a fresh random nonce each call. Never logs key or plaintext material.
+pub fn encrypt_api_key(key: &[u8; KEY_LEN], plaintext: &str) -> Result<Vec<u8>, EncryptError> {
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let ciphertext = cipher
+        .encrypt(&nonce, plaintext.as_bytes())
+        .map_err(|_| EncryptError::EncryptFailed)?;
+    let mut blob = nonce.to_vec();
+    blob.extend_from_slice(&ciphertext);
+    Ok(blob)
 }
 
 #[cfg(test)]
@@ -106,5 +126,14 @@ mod tests {
     #[test]
     fn short_blob_fails() {
         assert!(decrypt_api_key(&[3u8; 32], &[0u8; 8]).is_err());
+    }
+
+    #[test]
+    fn encrypt_round_trips_and_uses_fresh_nonces() {
+        let key = [7u8; 32];
+        let a = encrypt_api_key(&key, "secret").unwrap();
+        let b = encrypt_api_key(&key, "secret").unwrap();
+        assert_ne!(a, b); // new nonce each time
+        assert_eq!(decrypt_api_key(&key, &a).unwrap(), "secret");
     }
 }

@@ -179,16 +179,19 @@ describe("Pay in Bitcoin · choose how to pay", () => {
     expect(generateBody()).toMatchObject({ lawyer_id: 7, method: "static" });
   });
 
-  it("shows three cards when bolt12 is set up, with Lightning offer first and preselected", async () => {
+  it("shows four cards when bolt12 is set up, with Lightning offer first and preselected", async () => {
     answerWith({ xbtpay: true, static: true, bolt12: true });
     await openMethodChoice();
     const radios = await screen.findAllByRole("radio");
     expect(radios.map((r) => r.closest("label")?.textContent ?? "")).toEqual([
       expect.stringContaining("Lightning offer"),
       expect.stringContaining("XBTPay"),
+      expect.stringContaining("BTC → XBT"),
       expect.stringContaining(WALLET),
     ]);
     expect(await radio(/Lightning offer/)).toBeChecked();
+    // No bridge set up: greyed out and crossed out like any other missing route.
+    expect(await radio(/BTC → XBT/)).toBeDisabled();
   });
 
   it("crosses out Lightning offer when the lawyer has no offer", async () => {

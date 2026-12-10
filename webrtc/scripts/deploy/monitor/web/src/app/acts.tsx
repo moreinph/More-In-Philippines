@@ -81,7 +81,8 @@ export function useActs() {
         body: () => <>
           <p><span className="mono">{(v.sha || '').slice(0, 8)}</span>{v.subject && <> <strong>{v.subject}</strong></>}</p>
           <p>Firms' images are published by hand from a maintainer's own computer, never from dev-1, which holds no key to the public registry.</p>
-          <p>Run one of these from the repository, signed in to Google Cloud (<code>gcloud auth login</code>), with <code>PUBLIC_AR_HOST</code> in your deploy.env.
+          <p>Run one of these from the repository, signed in to Google Cloud (<code>gcloud auth login</code>), with <code>PUBLIC_AR_HOST</code> and <code>PUBLIC_IMAGES_PUBLISHER_SA</code> in your deploy.env.
+            It acts as public-images-publisher, which can only publish.
             It copies the four images{registry && <> to <span className="mono">{registry}</span></>} and builds the setup image.{' '}
             {v.prerelease ? <>This is a pre-release, so <strong>setup:latest</strong> stays where it was.</>
               : <>Last, <strong>setup:latest</strong> moves to it, so every new firm installs {v.tag}.</>}</p>

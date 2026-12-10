@@ -32,12 +32,12 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 const rowSx = { py: 1.75, borderBottom: 1, borderColor: "divider" } as const;
 
-/** The settled payment. `paidVia` is only sent for XBTPay and a Lightning offer; anything else was paid on-chain.
+/** The settled payment. `paidVia` is only sent for XBTPay, a Lightning offer and the bridge; anything else was paid on-chain.
  * `confirming`: an on-chain payment sent but not yet in a block. The booking already stands
  * (the server confirms it on sight), so it reads as booked; the note says what is still pending,
  * without a block count, since each lawyer's store sets that. */
 export function PaymentPaidView({ when, amountSats, paidVia, reference, forwardError, onDone, confirming = false }: {
-  when: string; amountSats: number | null; paidVia: "onchain" | "lightning" | "bolt12" | null; reference: string | null;
+  when: string; amountSats: number | null; paidVia: "onchain" | "lightning" | "bolt12" | "bridge" | null; reference: string | null;
   forwardError: string | null; onDone: () => void; confirming?: boolean;
 }) {
   const lightning = paidVia === "lightning";
@@ -80,6 +80,7 @@ export function PaymentPaidView({ when, amountSats, paidVia, reference, forwardE
         <Box sx={rowSx}>
           <Row label="Method">
             {paidVia === "bolt12" ? "Lightning offer, straight to the lawyer's own node"
+              : paidVia === "bridge" ? "BTC through the lawyer's bridge, paid to the lawyer in XBT"
               : lightning ? "Lightning, straight to the lawyer's own node"
               : confirming ? "On-chain, confirming"
               : paidVia === "onchain" ? "On-chain, confirmed in 1 block" : "On-chain"}
@@ -90,6 +91,7 @@ export function PaymentPaidView({ when, amountSats, paidVia, reference, forwardE
             <Row label="Reference"><Box component="span" sx={{ ...monoSx, fontSize: 14, wordBreak: "break-all" }}>{reference}</Box></Row>
             <Typography variant="body2" color="text.secondary" sx={{ textAlign: "right", lineHeight: 1.5 }}>
               {paidVia === "bolt12" ? "The Lightning payment hash. Your receipt matched it, which proves the payment."
+                : paidVia === "bridge" ? "The Lightning payment hash. The lawyer's node was paid with it, which proves the payment."
                 : lightning ? "The Lightning payment hash. Lightning has no blockchain transaction."
                 : paidVia === "onchain" ? "The XBT transaction ID." : "The Bitcoin transaction ID."}
             </Typography>

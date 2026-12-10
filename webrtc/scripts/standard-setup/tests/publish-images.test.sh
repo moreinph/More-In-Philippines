@@ -13,7 +13,8 @@ SCRIPT="$HERE/../publish-images.sh"
 ROOT_TMP="${TMPDIR:-/tmp}"
 AR="registry.example.invalid/project/private"
 PUB="registry.example.invalid/project/public"
-SA="cd-deployer@project.iam.gserviceaccount.example"
+DEPLOY_SA="cd-deployer@project.iam.gserviceaccount.example"
+PUBLISHER="public-images-publisher@project.iam.gserviceaccount.example"
 PASS=0
 FAIL=0
 
@@ -26,6 +27,7 @@ make_fakes() {
   cat >"$T/bin/gcloud" <<'EOF'
 #!/usr/bin/env bash
 echo "gcloud $*" >>"$T/calls"
+echo "gcloud $1 $2 as=${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-self}" >>"$T/as"
 case "$1 $2 $3 $4" in
   "artifacts docker images describe")
     [[ -n "${FAKE_MISSING:-}" && "$5" == */"$FAKE_MISSING":* ]] && exit 1
@@ -36,6 +38,7 @@ EOF
   cat >"$T/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >>"$T/calls"
+echo "docker $1 as=${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-self}" >>"$T/as"
 [[ "$1" == push && -n "${FAKE_PUSH_FAIL:-}" && "$2" == *"$FAKE_PUSH_FAIL"* ]] && exit 1
 exit 0
 EOF
@@ -70,10 +73,11 @@ setup_test() {
   git config --global user.name "Test" && git config --global user.email test@example.invalid
   make_fakes
   make_gitworkshop "v1.2.0 v1.3.0-rc.1"
-  export PATH="$T/bin:$PATH" AR_HOST="$AR" PUBLIC_AR_HOST="$PUB" GCP_DEPLOY_SA="$SA" \
+  export PATH="$T/bin:$PATH" AR_HOST="$AR" PUBLIC_AR_HOST="$PUB" GCP_DEPLOY_SA="$DEPLOY_SA" \
+    PUBLIC_IMAGES_PUBLISHER_SA="$PUBLISHER" \
     GCP_PROJECT=test-project TMPDIR="$T/tmp" DEPLOY_ENV_FILE="$T/deploy.env"
   mkdir -p "$T/tmp"
-  unset FAKE_MISSING FAKE_PUSH_FAIL TEAM_REPO CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT
+  unset FAKE_MISSING FAKE_PUSH_FAIL TEAM_REPO CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT DEPLOY_AS_SELF
 }
 
 publish() { "$SCRIPT" --repo "$T/gw.git" "$@" >"$T/out" 2>&1; }
@@ -84,6 +88,32 @@ t_refuses_without_the_public_registry_before_any_call() {
   if publish 1.2.0; then fail "published with no public registry"; return; fi
   grep -q PUBLIC_AR_HOST "$T/out" || { fail "$(cat "$T/out")"; return; }
   ! called '^gcloud\|^docker' || fail "called out before refusing: $(calls)"
+}
+
+t_refuses_without_the_publisher_account_before_any_call() {
+  unset PUBLIC_IMAGES_PUBLISHER_SA
+  if publish 1.2.0; then fail "published with no publisher account"; return; fi
+  grep -q PUBLIC_IMAGES_PUBLISHER_SA "$T/out" || { fail "$(cat "$T/out")"; return; }
+  ! called '^gcloud\|^docker' || fail "called out before refusing: $(calls)"
+}
+
+# The registry calls are the ones that need rights; the sign-in check before them is the maintainer's own.
+registry_calls_act_as_the_publisher() {
+  local registry
+  registry=$(grep -E '^(gcloud artifacts|docker (pull|push|tag))' "$T/as")
+  [[ -n "$registry" ]] || { fail "no registry calls logged"; return; }
+  ! grep -v "as=$PUBLISHER\$" <<<"$registry" || { fail "calls not as the publisher"; return; }
+  ! grep -q cd-deployer "$T/as" || fail "cd-deployer was used: $(grep cd-deployer "$T/as")"
+}
+
+t_every_registry_call_acts_as_the_publisher() {
+  publish 1.2.0 || { fail "$(cat "$T/out")"; return; }
+  registry_calls_act_as_the_publisher
+}
+
+t_deploy_as_self_still_borrows_the_publisher() {
+  DEPLOY_AS_SELF=1 publish 1.2.0 || { fail "$(cat "$T/out")"; return; }
+  registry_calls_act_as_the_publisher
 }
 
 t_refuses_a_version_that_is_not_semver() {

@@ -37,6 +37,18 @@ export interface Bolt12Invoice {
   expiresAt: string;
 }
 
+/** What the BTC → XBT screen shows: the hold invoice the lawyer's bridge quoted for this booking.
+ * Cached like `Bolt12Invoice`; the price behind it lasts only a minute. */
+export interface BridgeInvoice {
+  invoice: string;
+  qrSvg: string;
+  amountSats: number;
+  lawyerReceivesSats: number;
+  bridgeFeeSats: number;
+  paymentHash: string;
+  expiresAt: string;
+}
+
 export interface PendingPayment {
   lawyerId: string;
   method: PaymentMethod;
@@ -70,6 +82,8 @@ export interface PendingPayment {
   xbtpayInvoice?: XbtpayInvoice;
   /** The Lightning offer invoice behind an on-chain record (it shares the on-chain table). */
   bolt12Invoice?: Bolt12Invoice;
+  /** The bridge quote behind an on-chain record (bridge rows share the on-chain table too). */
+  bridgeInvoice?: BridgeInvoice;
 
   /** When the record was written. Absent on legacy records, which count as stale. */
   createdAtISO?: string;

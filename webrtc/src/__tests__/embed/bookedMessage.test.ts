@@ -37,4 +37,9 @@ describe("bookedState after a Bitcoin payment", () => {
     const state = bookedState(date, "2:00 PM", "Reyes", null, { amountSats: 50000, paidVia: "bolt12" });
     expect(state.rows).toContainEqual({ label: "Paid", value: "50,000 sats · Lightning offer, to the lawyer's node" });
   });
+
+  it("names a bridge payment as BTC → XBT, not on-chain", () => {
+    const state = bookedState(date, "2:00 PM", "Reyes", null, { amountSats: 3045, paidVia: "bridge" });
+    expect(state.rows).toContainEqual({ label: "Paid", value: "3,045 sats · BTC → XBT, through the lawyer's bridge" });
+  });
 });

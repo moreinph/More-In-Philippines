@@ -29,6 +29,7 @@ const EMBED_PAGE_SIZE = 5;
 import { paywallFetch } from '../Utils/paywallClient';
 import JoinSessionPreview from '../Video/JoinSessionPreview';
 import { usePageTitle } from '../Chat/unreadTitle';
+import { historyServiceLabel, type PaymentRail } from './historyServiceLabel';
 
 /** "0h" / "45m" / "1h 45m" — split out so the summary line and tests agree on the wording,
  *  and so a bare "h" after an old-style zero (Cormorant Garamond's "0" reads as "o") is never
@@ -135,7 +136,7 @@ export default function ConsultationsPage() {
   }
   interface ClientPaymentApiRow {
     id: string;
-    rail: 'onchain' | 'lightning';
+    rail: PaymentRail;
     lawyer_id: number;
     lawyer_npub: string | null;
     amount_sats: number;
@@ -179,7 +180,7 @@ export default function ConsultationsPage() {
         lawyerNameFor(p.lawyer_npub)
         ?? [...consultations, ...past, ...cancelled].find((c) => String(c.lawyerId) === String(p.lawyer_id))?.lawyerName
         ?? `Attorney #${p.lawyer_id}`,
-      service: p.rail === 'onchain' ? 'On-chain payment' : 'Lightning payment',
+      service: historyServiceLabel(p.rail),
       date: new Date(p.created_at).toLocaleDateString(undefined, {
         year: 'numeric', month: 'short', day: 'numeric',
       }),

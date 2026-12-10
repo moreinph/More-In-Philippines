@@ -5,6 +5,10 @@ describe("paymentEyebrow", () => {
     expect(paymentEyebrow("onchain-wait", "bolt12")).toBe("Pay in Bitcoin · Lightning offer");
   });
 
+  it("names a bridge payment BTC → XBT, never On-chain", () => {
+    expect(paymentEyebrow("onchain-wait", "bridge")).toBe("Pay in Bitcoin · BTC → XBT");
+  });
+
   it("keeps On-chain for the on-chain ways to pay", () => {
     expect(paymentEyebrow("onchain-wait", "xbtpay")).toBe("Pay in Bitcoin · On-chain");
     expect(paymentEyebrow("onchain-wait", null)).toBe("Pay in Bitcoin · On-chain");
