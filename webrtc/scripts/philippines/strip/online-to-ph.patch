@@ -1135,7 +1135,7 @@ index 8668641f..3740bce5 100644
 -use crate::components::services::nostr_keys::maintainer_secret_state;
  use crate::components::services::nostr_roster::start_roster_debounce_worker;
  use crate::components::services::org_federation::start_federation_worker;
- use crate::components::services::screening_retention::start_screening_retention_worker;
+ use crate::components::services::release_check::start_release_check_worker;
 @@ -304,16 +297,6 @@ async fn main() -> std::io::Result<()> {
      // Determine if HTTPS should be used
      let use_https = std::env::var("USE_HTTPS").unwrap_or_else(|_| "true".to_string()) == "true";
