@@ -255,7 +255,9 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
 @media (max-width: 560px) { .versions { grid-template-columns: minmax(0, 1fr); gap: 10px; } .versions svg { display: none; } .versions div:last-child { text-align: left; } }
 .facts-list { margin: 0 0 8px; padding-left: 1.1em; color: var(--ink-2); }
 .facts-list li { margin: 4px 0; }
-.check-action { grid-column: 2; margin-top: 4px; }
+/* The mark spans three rows, so a fourth line under a step would auto-place into its 26px column. */
+ol.checks > li > :not(.mark) { grid-column: 2; }
+.check-action { margin-top: 4px; }
 .done-badge { display: grid; place-items: center; width: 56px; height: 56px; margin: 0 0 20px; border-radius: 50%; background: var(--ok); color: #fff; box-shadow: 0 10px 24px -12px rgba(43, 106, 77, .6); animation: pop .7s var(--ease) both; }
 .done-badge svg { width: 28px; height: 28px; }
 @keyframes pop { from { opacity: 0; transform: scale(.4); } }
