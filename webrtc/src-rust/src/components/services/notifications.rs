@@ -70,6 +70,8 @@ pub enum NotifType {
     RoomKnock,
     /// A client sent a pro bono request; sent to the lawyer it was sent to, who had no other sign.
     ProBonoRequested,
+    /// A newer release is out; sent to each Host of a firm's own server.
+    ReleaseAvailable,
 }
 
 impl NotifType {
@@ -96,6 +98,7 @@ impl NotifType {
             Self::ReferralDeclined => "referral_declined",
             Self::RoomKnock => "room_knock",
             Self::ProBonoRequested => "probono_requested",
+            Self::ReleaseAvailable => "release_available",
         }
     }
 
@@ -125,6 +128,7 @@ impl NotifType {
             Self::ReferralDeclined => "Referral declined",
             Self::RoomKnock => "A client is waiting in your room",
             Self::ProBonoRequested => "New pro bono request",
+            Self::ReleaseAvailable => "A new MoreInLaw version is available",
         }
     }
 }
@@ -187,5 +191,10 @@ mod tests {
     #[test]
     fn a_pro_bono_request_is_probono_requested() {
         assert_eq!(NotifType::ProBonoRequested.as_str(), "probono_requested");
+    }
+
+    #[test]
+    fn a_release_notice_is_release_available() {
+        assert_eq!(NotifType::ReleaseAvailable.as_str(), "release_available");
     }
 }
