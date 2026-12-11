@@ -100,6 +100,9 @@ input::placeholder { color: #7C8D93; }
 input[type="text"]:focus, input[type="password"]:focus, select:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgba(16, 45, 55, .14); }
 select[aria-invalid="true"], input[aria-invalid="true"] { border-color: var(--bad); }
 .mono-input { font-family: var(--mono) !important; letter-spacing: .02em; }
+.code-cells { display: flex; align-items: center; gap: 8px; max-width: 440px; }
+.code-cells input[type="text"] { flex: 1; width: auto; min-width: 0; padding: 10px 6px; text-align: center; font-size: 1.125rem; }
+.code-cells span { color: var(--ink-2); }
 .error { display: flex; gap: 8px; align-items: flex-start; color: var(--bad); font-size: .9375rem; margin: 8px 0 0; }
 .error svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
 .with-button { display: flex; gap: 8px; }
@@ -331,8 +334,13 @@ li[data-status="ok"] .mark svg { transition: opacity .2s var(--ease), transform 
         <p class="lead">This page only works with the one-time link your server printed. Open the whole link from the server's terminal in this browser, or type its code here.</p>
         <form id="connect-form" novalidate>
           <div class="field">
-            <label for="code">Code</label>
-            <input id="code" type="text" class="mono-input" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" aria-describedby="code-error">
+            <span class="legend" id="code-label">Code</span>
+            <div class="code-cells" role="group" aria-labelledby="code-label">
+              <input id="code" type="text" class="mono-input" aria-label="Code, part 1 of 4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-error"><span aria-hidden="true">-</span>
+              <input type="text" class="mono-input" aria-label="Code, part 2 of 4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-error"><span aria-hidden="true">-</span>
+              <input type="text" class="mono-input" aria-label="Code, part 3 of 4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-error"><span aria-hidden="true">-</span>
+              <input type="text" class="mono-input" aria-label="Code, part 4 of 4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-error">
+            </div>
             <p class="error" id="code-error" role="alert" hidden></p>
           </div>
           <div class="actions"><div class="end"><button class="btn primary" type="submit">Continue</button></div></div>
@@ -1296,7 +1304,44 @@ const railItems = () => RAIL.map((name, i) => '<li data-state="later"><span clas
 $("#rail").innerHTML = railItems();
 bindForms();
 bindRegionCombo();
-$("#connect-form").addEventListener("submit", e => { e.preventDefault(); connect($("#code").value); });
+const CODE_CELLS = $$(".code-cells input");
+// Crockford's alphabet, as setup_web.py's new_code makes them: O can only be 0, I or L only 1, and U never appears.
+const codeChars = s => String(s).toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-HJKMNP-TV-Z]/g, "");
+const focusEnd = c => { c.focus(); c.setSelectionRange(c.value.length, c.value.length); };
+function refreshCode() { $("#connect-form button[type=submit]").disabled = CODE_CELLS.map(c => c.value).join("").length !== 16; }
+function setCode(from, chars, focus = true) {
+  for (let i = from; i < CODE_CELLS.length && chars; i++) { CODE_CELLS[i].value = chars.slice(0, 4); chars = chars.slice(4); }
+  if (focus) focusEnd(CODE_CELLS.find(c => c.value.length < 4) || CODE_CELLS[CODE_CELLS.length - 1]);
+  refreshCode();
+}
+CODE_CELLS.forEach((c, i) => {
+  c.addEventListener("input", () => {
+    const v = codeChars(c.value);
+    if (v.length > 4) return setCode(i, v);
+    c.value = v;
+    if (v.length === 4 && i < CODE_CELLS.length - 1) focusEnd(CODE_CELLS[i + 1]);
+    refreshCode();
+  });
+  // Hosts copy the whole link from the terminal more often than they type, so a paste fills every box.
+  c.addEventListener("paste", e => {
+    e.preventDefault();
+    const t = e.clipboardData.getData("text"), link = /code=([0-9A-Za-z-]+)/.exec(t), v = codeChars(link ? link[1] : t);
+    setCode(v.length >= 16 ? 0 : i, v);
+  });
+  c.addEventListener("keydown", e => {
+    const atStart = c.selectionStart === 0 && c.selectionEnd === 0, atEnd = c.selectionStart === c.value.length;
+    if (e.key === "Backspace" && atStart && i > 0) {
+      e.preventDefault();
+      const prev = CODE_CELLS[i - 1];
+      prev.value = prev.value.slice(0, -1);
+      focusEnd(prev);
+      refreshCode();
+    } else if (e.key === "ArrowLeft" && atStart && i > 0) { e.preventDefault(); focusEnd(CODE_CELLS[i - 1]); }
+    else if (e.key === "ArrowRight" && atEnd && i < CODE_CELLS.length - 1) { e.preventDefault(); CODE_CELLS[i + 1].focus(); CODE_CELLS[i + 1].setSelectionRange(0, 0); }
+  });
+});
+refreshCode();
+$("#connect-form").addEventListener("submit", e => { e.preventDefault(); connect(CODE_CELLS.map(c => c.value).join("-")); });
 $("#tcp3478").addEventListener("change", refreshRun);
 document.addEventListener("change", e => { if (e.target.matches("[data-tick]")) refreshRun(); });
 $("#retest").addEventListener("click", testPorts);
@@ -1330,7 +1375,7 @@ $("#start").addEventListener("click", start);
 $("#wait-again").addEventListener("click", waitForSite);
 
 const fromLink = (location.hash.match(/code=([0-9A-Za-z-]+)/) || [])[1];
-if (fromLink) history.replaceState(null, "", location.pathname);
+if (fromLink) { history.replaceState(null, "", location.pathname); setCode(0, codeChars(fromLink), false); }
 connect(fromLink);
 </script>
 </body>
