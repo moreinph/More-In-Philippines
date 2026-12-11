@@ -75,7 +75,7 @@ Verified in the code (MoreInLaw-Online `main`, MoreInLaw-Offline `main-dev`, ker
 ### 4.1 Sources
 
 - **FR-1** Read adapters: iCal/ICS URL (covers Google Calendar and Outlook), CSV URL, generic JSON endpoint.
-- **FR-2** A firm with an unusual source (e.g. Salenga's Strapi) exposes a small JSON or ICS endpoint from its own website rather than needing a custom adapter in this crate.
+- **FR-2** A firm with an unusual source (e.g. a CMS such as Strapi) exposes a small JSON or ICS endpoint from its own website rather than needing a custom adapter in this crate.
 - **FR-3** Read adapters have no write path. Writing lives only in separate write adapters (§5), which are compiled in and configured only for two-way.
 - **FR-4** Source URLs can be secret (e.g. Google's "secret address in iCal format"). Treat them as credentials: stored encrypted on the instance, never logged, never shown back in full.
 
@@ -88,7 +88,7 @@ Verified in the code (MoreInLaw-Online `main`, MoreInLaw-Offline `main-dev`, ker
 ### 4.3 Mapping
 
 - **FR-8** Map each source calendar (or each person in a shared source) to a lawyer on the instance.
-- **FR-9** Store times in UTC; interpret source times in the source's time zone, with a configured fallback for sources that omit one (Salenga: Asia/Manila).
+- **FR-9** Store times in UTC; interpret source times in the source's time zone, with a configured fallback for sources that omit one (e.g. Asia/Manila).
 - **FR-10** An external event that doesn't align with 50-minute slots blocks **every slot it overlaps** (`slots_overlap`).
 - **FR-11** All-day events block the whole day.
 - **FR-12** Recurring events (RRULE, EXDATE, overrides) are expanded over a horizon, default the next 90 days.
@@ -184,7 +184,7 @@ For listed firms, syncing details puts the firm's client data on morein.ph's ser
 Not needed for visibility. If wanted, it needs a signing answer (NIP-46 remote signer or a delegated firm key). **Leaning:** not in v1.
 
 ### D4. First write targets for two-way
-Google Calendar API, CalDAV, Strapi. Which does Salenga need first?
+Google Calendar API, CalDAV, Strapi. Which do the first firms need first?
 
 ### D5. Phasing
 **Leaning:** v1 = one-way + redirects. v1.1 = busy feed. v2 = two-way. Two-way depends on the origin marker and external block storage from v1, so nothing in v1 needs redoing.
@@ -216,7 +216,7 @@ Google Calendar API, CalDAV, Strapi. Which does Salenga need first?
 - Honour booking redirects on the native Book button (FR-28).
 - Later: read the lawyer's calendar source on the device (D2, third option).
 
-### Firm repo (e.g. SLFWebsite)
+### A firm's own website
 - One-way: only if its source has no ICS export, a small endpoint that returns appointments as ICS or JSON.
 - Two-way with Strapi as the target: an API token scoped to the appointments collection, and a field to hold the MoreInLaw origin marker.
 
@@ -266,11 +266,10 @@ Google Calendar API, CalDAV, Strapi. Which does Salenga need first?
 
 ## 11. Open questions
 
-1. **Salenga's source:** do salengalaw.com appointments live in Strapi, Google Calendar, or both? Is there an ICS export, or does SLFWebsite need an endpoint?
-2. **Salenga's mode:** one-way website-owned (Book redirects to salengalaw.com), MoreInLaw-owned, or two-way?
-3. **Instances to reach:** only morein.salengalaw.com, or also morein.ph?
-4. **D2:** busy-only by default with full detail opt-in?
-5. **D4:** if Salenga goes two-way, which target first: Google Calendar or Strapi?
-6. **D5:** agree with v1 one-way + redirects, v2 two-way?
-7. **Redirect settings:** federated through the kernel, or local to morein.ph for now?
-8. **Features to redirect:** booking, video conference, pro bono request, payment. Anything else?
+1. **Each firm's source:** where its appointments live, and whether it has an ICS export or needs an endpoint on its website. Answered per firm during setup.
+2. **Each firm's mode:** one-way website-owned, MoreInLaw-owned, or two-way.
+3. **D2:** busy-only by default with full detail opt-in?
+4. **D4:** for a firm going two-way, which target first: Google Calendar, CalDAV or Strapi?
+5. **D5:** agree with v1 one-way + redirects, v2 two-way?
+6. **Redirect settings:** federated through the kernel, or local to morein.ph for now?
+7. **Features to redirect:** booking, video conference, pro bono request, payment. Anything else?

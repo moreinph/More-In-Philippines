@@ -122,16 +122,16 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let m = OriginMarker::new("b42", "morein.salengalaw.com").unwrap();
-        assert_eq!(m.to_uid(), "b42.morein.salengalaw.com@moreinlaw");
+        let m = OriginMarker::new("b42", "morein.firm.example").unwrap();
+        assert_eq!(m.to_uid(), "b42.morein.firm.example@moreinlaw");
         assert_eq!(OriginMarker::parse(&m.to_uid()), Some(m));
     }
 
     #[test]
     fn host_keeps_its_dots() {
-        let m = OriginMarker::parse("b42.morein.salengalaw.com@moreinlaw").unwrap();
+        let m = OriginMarker::parse("b42.morein.firm.example@moreinlaw").unwrap();
         assert_eq!(m.booking_id(), "b42");
-        assert_eq!(m.instance_host(), "morein.salengalaw.com");
+        assert_eq!(m.instance_host(), "morein.firm.example");
     }
 
     #[test]
@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(m.booking_id(), "B42");
         assert_eq!(m.instance_host(), "morein.ph");
         assert!(m.is_from("MOREIN.PH"));
-        assert!(!m.is_from("morein.salengalaw.com"));
+        assert!(!m.is_from("morein.firm.example"));
     }
 
     #[test]
