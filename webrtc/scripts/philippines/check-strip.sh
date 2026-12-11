@@ -27,7 +27,8 @@ present=0
 for path in "${deletes[@]}"; do [[ -e "$path" ]] && present=$((present + 1)); done
 
 # Plain apply, not to-philippines.sh's --3way: a patch that needs a merge to land is one release
-# away from a conflict. db/migrations is excluded from the reverse check because the copy has none.
+# away from a conflict. db/migrations is excluded from the reverse check because copies made before
+# More-In-Philippines kept the folder (2026-12-10) have none.
 if [[ "$present" == "${#deletes[@]}" ]] && git apply --check "$STRIP/online-to-ph.patch" 2>/dev/null; then
   echo "check-strip: the More-In-Philippines strip applies"
   exit 0

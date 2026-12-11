@@ -1,7 +1,7 @@
 # Database structure
 
 The PostgreSQL schema as it stands, table by table. Last checked against the database on
-2026-12-09, after `db/migrations/145_lawyer_bridge.sql` (143 included).
+2026-12-10, after `db/migrations/146_audit_logs_firm_categories.sql` (143 checked on 2026-12-09).
 
 The source of truth is `webrtc/db/schema.sql` with every `db/migrations/*.sql` replayed on top, in
 the order `webrtc/scripts/deploy-migrate.sh` uses (`sort -V`). To re-check this document after a
@@ -1265,7 +1265,7 @@ backend authorization source.
 | details | jsonb | | |
 
 - PRIMARY KEY (id)
-- CHECK: category IN ('auth','account_admin','ticket','sla','badge','session','attachment','other')
+- CHECK: category IN ('auth','account_admin','ticket','sla','badge','session','attachment','other') OR category ~ '^x_[a-z0-9_]+$'
 - CHECK: severity IN ('debug','info','warning','error','critical')
 - FOREIGN KEY (actor_user_id) → users(id) ON DELETE SET NULL
 - INDEX on (category); INDEX on (severity); INDEX on (occurred_at)
@@ -1274,7 +1274,8 @@ backend authorization source.
   event_type IN ('badge.requested','badge.request_approved','badge.request_rejected')
 
 > Note: writes are fire-and-forget, so a `category` missing from the CHECK silently drops the
-> event. Any migration that widens the list must write the full union of every category in use.
+> event. Any migration that widens the list must write the full union of every category in use plus
+> the `x_` firm-category arm (`^x_[a-z0-9_]+$`, up to 20 chars).
 
 ## **`account_badges`** — server-authoritative badge record (all vouched-for roles) + JPEG.
 

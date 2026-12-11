@@ -1,5 +1,5 @@
 diff --git a/.ngit/act/workflows/ci.yml b/.ngit/act/workflows/ci.yml
-index 7ed7b3e0..a9219981 100644
+index 95d1131f..20c5bbea 100644
 --- a/.ngit/act/workflows/ci.yml
 +++ b/.ngit/act/workflows/ci.yml
 @@ -119,7 +119,6 @@ jobs:
@@ -10,11 +10,22 @@ index 7ed7b3e0..a9219981 100644
            CHAT_ENCRYPTION_KEY=$(openssl rand -hex 32)
            PROBONO_CODE_HMAC_KEY=$(openssl rand -hex 32)
            CLAIM_CODE_HMAC_KEY=$(openssl rand -hex 32)
+@@ -167,8 +166,8 @@ jobs:
+     if: ${{ !cancelled() }}
+     runs-on: ubuntu-24.04
+     env:
+-      # The team repository, whose main is the single commit from migration day on.
+-      BASE_REPO_URL: https://relay.ngit.dev/npub10s66qv7qjlrvpscqt87nguln2ug69d39j2qnk74agkgz07dswhvs0hw08v/MoreInLaw-Online.git
++      # More-In-Philippines' own main, so PRs compare against PH's stripped migrations.
++      BASE_REPO_URL: https://relay.ngit.dev/npub1aq73egkudsuqap0vr3fpqmk776dwknxvtuttszhuhy7hxeffsxastym0jc/More-In-Philippines.git
+     steps:
+       - name: Checkout repository
+         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 diff --git a/README.md b/README.md
-index 60f2946f..6ba45a06 100644
+index 60f2946f..fdb72b7c 100644
 --- a/README.md
 +++ b/README.md
-@@ -7,6 +7,29 @@ a shared dashboard to approve lawyers and review legal-aid applications.
+@@ -7,6 +7,26 @@ a shared dashboard to approve lawyers and review legal-aid applications.
  Built with **React** and **Rust**. Sign-in is a keypair, not a password, and the private chat is
  end-to-end encrypted.
  
@@ -35,11 +46,8 @@ index 60f2946f..6ba45a06 100644
 +4. Apply to the MoreInLaw directory: [`webrtc/docs/badges/host-setup.md`](./webrtc/docs/badges/host-setup.md),
 +   step 3.
 +
-+New releases arrive as one commit on `main`, "release from MoreInLaw <commit>". Merge it into your
-+fork to update.
-+
-+This repository has no `db/migrations`: a release does not update a database you already run.
-+Start it, or rebuild it, from `webrtc/db/prod-schema.sql`.
++New releases arrive as one commit on `main` ("release from MoreInLaw <commit>") with a matching
++release tag (`v*`). Merge each release tag into your fork; `update.sh` applies its database changes.
 +
  > ## 📖 The real documentation is one level down
  >
@@ -285,7 +293,7 @@ index 84ab0d22..a982edce 100644
  | **npub / nsec** | A Nostr public key (shareable) and private key (never leaves the device) |
  | **Operator key** | `HOST_OPERATOR_NSEC`: the signing key of a deployment, held in its server's `.env` and never typed in. It signs lawyer badges, the roster and the deployment's registration for the directory (kind 30779). It is not the Host's login key. See [Host login account vs `HOST_OPERATOR_NSEC`](docs/badges/host-setup.md#host-login-account-vs-host_operator_nsec) |
 diff --git a/webrtc/ci/ngit/db/dump.sql b/webrtc/ci/ngit/db/dump.sql
-index 1314710b..9ef8c479 100644
+index f979b4d1..9af9dadd 100644
 --- a/webrtc/ci/ngit/db/dump.sql
 +++ b/webrtc/ci/ngit/db/dump.sql
 @@ -6303,44 +6303,7 @@ ALTER TABLE public.affidavit_screening_submissions
@@ -355,7 +363,7 @@ index 1314710b..9ef8c479 100644
  -- ---------------------------------------------------------------------------
  -- Mirror of db/migrations/120_org_federation.sql. Each instance's own list of MoreInLaw
 diff --git a/webrtc/db/dump.sql b/webrtc/db/dump.sql
-index 1314710b..9ef8c479 100644
+index f979b4d1..9af9dadd 100644
 --- a/webrtc/db/dump.sql
 +++ b/webrtc/db/dump.sql
 @@ -6303,44 +6303,7 @@ ALTER TABLE public.affidavit_screening_submissions
@@ -637,7 +645,7 @@ index fefb01bb..bc5d609b 100644
  ## 2. Start a local Postgres container
  
 diff --git a/webrtc/docs/database/db-design.md b/webrtc/docs/database/db-design.md
-index 962ffc04..78352b41 100644
+index 205b7bed..03e34dc0 100644
 --- a/webrtc/docs/database/db-design.md
 +++ b/webrtc/docs/database/db-design.md
 @@ -19,32 +19,26 @@ headings, so every table, including combined ones, keeps that heading format.
@@ -850,7 +858,7 @@ index fc08acd4..5d73a9dd 100644
 +The maintainer registry (kind 30778) runs on MoreInLaw's maintainer instance only, from
 +MoreInLaw's own repository; this copy applies to it and reads it, but does not include it.
 diff --git a/webrtc/scripts/README.md b/webrtc/scripts/README.md
-index 171d241b..ffc21299 100644
+index a1af4e0b..3e57ad03 100644
 --- a/webrtc/scripts/README.md
 +++ b/webrtc/scripts/README.md
 @@ -10,7 +10,7 @@ One-time local setup so a new machine can run the integration test suite

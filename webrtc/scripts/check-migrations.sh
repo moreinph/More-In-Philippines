@@ -39,13 +39,10 @@ HEAD_REF="${2:-}"
 MIG=db/migrations
 DUMP=webrtc/db/dump.sql
 
-# More-In-Philippines' copy leaves the migrations out (its forks start from prod-schema.sql), and
-# its CI runs this same job. MoreInLaw cannot lose the folder unnoticed: make-prod-schema.sh and
-# the deploy bundle both fail without it.
-if { [ -n "$HEAD_REF" ] && [ -z "$(git ls-tree "$HEAD_REF" "$MIG")" ]; } \
-   || { [ -z "$HEAD_REF" ] && [ ! -d "$MIG" ]; }; then
-  echo "==> no $MIG in this repository; nothing to check"
-  exit 0
+if { [ -n "$HEAD_REF" ] && [ -z "$(git ls-tree --name-only "$HEAD_REF" "$MIG/" 2>/dev/null | awk '/\.sql$/')" ]; } \
+   || { [ -z "$HEAD_REF" ] && { [ ! -d "$MIG" ] || [ -z "$(find "$MIG" -maxdepth 1 -name '*.sql' -print -quit)" ]; }; }; then
+  echo "!!! $MIG is missing or has no .sql files" >&2
+  exit 1
 fi
 
 git cat-file -e "$BASE_REF^{commit}" 2> /dev/null \
@@ -54,7 +51,7 @@ if [ -n "$HEAD_REF" ]; then
   BASE=$(git merge-base "$BASE_REF" "$HEAD_REF")
   head_show() { git show "$HEAD_REF:$1"; }
   head_blob() { git rev-parse -q --verify "$HEAD_REF:$1" 2> /dev/null; }
-  head_sql() { git ls-tree --name-only "$HEAD_REF" "$MIG/" | grep '\.sql$' | xargs -rn1 basename; }
+  head_sql() { git ls-tree --name-only "$HEAD_REF" "$MIG/" | awk '/\.sql$/' | xargs -rn1 basename; }
   echo "==> checking $HEAD_REF against $(git log -1 --format='%h %s' "$BASE")"
 else
   BASE=$(git merge-base "$BASE_REF" HEAD)
@@ -63,7 +60,7 @@ else
   head_sql() { find "$MIG" -maxdepth 1 -name '*.sql' -printf '%f\n'; }
   echo "==> checking the working tree against $(git log -1 --format='%h %s' "$BASE")"
 fi
-base_sql() { git ls-tree --name-only "$BASE" "$MIG/" | grep '\.sql$' | xargs -rn1 basename; }
+base_sql() { git ls-tree --name-only "$BASE" "$MIG/" | awk '/\.sql$/' | xargs -rn1 basename; }
 
 failed=0
 fail() { echo "!!! $*" >&2; failed=1; }
@@ -86,6 +83,38 @@ else
   postman_same() { diff -rq "$POSTMAN" "$CI_POSTMAN" > /dev/null 2>&1; }
 fi
 postman_same || fail "$POSTMAN and $CI_POSTMAN differ. They are the same made-up files: make every change in both."
+
+# Any rewrite of audit_logs_category_check that drops the x_ firm-category arm would break every
+# firm update that already has x_* rows in audit_logs. Check the LAST definition in dump.sql
+# (mirror blocks at the end of dump.sql override the inline CREATE TABLE constraint).
+if ! head_show "$DUMP" | python3 -c '
+import re, sys
+sql = re.sub(r"--[^\n]*", "", sys.stdin.read())
+pat = re.compile(r"\bCONSTRAINT\s+audit_logs_category_check\s+CHECK\s*\(", re.I)
+matches = list(pat.finditer(sql))
+if not matches:
+    sys.exit(1)
+i = matches[-1].end()
+depth, in_str = 1, False
+start = i
+while i < len(sql) and depth > 0:
+    ch = sql[i]
+    if ch == "'"'"'":
+        if in_str and i + 1 < len(sql) and sql[i + 1] == "'"'"'":
+            i += 2
+            continue
+        in_str = not in_str
+    elif not in_str:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+    i += 1
+expr = sql[start:i - 1]
+sys.exit(0 if "^x_[a-z0-9_]+$" in expr else 1)
+'; then
+  fail "$DUMP audit_logs_category_check is missing the ^x_[a-z0-9_]+$ firm-category arm (migration 146). Keep both our full category union and the x_ arm."
+fi
 
 # --- 1. migrations already on the base branch are untouched ---------------------------------
 for name in $(base_sql); do

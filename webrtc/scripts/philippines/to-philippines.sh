@@ -9,13 +9,14 @@
 #      nothing unpublished can reach the copy.
 #   2. strip/delete.txt and strip/online-to-ph.patch take out what only MoreInLaw's maintainer
 #      instance uses: the organization registry and the Android download ledger.
-#   3. schema.sql and prod-schema.sql are regenerated, db/migrations is removed (a fork starts
-#      its database from prod-schema.sql; a release does not update one it already has), and
+#   3. schema.sql and prod-schema.sql are regenerated, db/migrations is kept (with maintainer-only
+#      migrations stubbed by the strip patch so update.sh upgrades existing fork databases), and
 #      check-ph.sh checks the result.
 #   4. The commit's parents are More-In-Philippines' main and <rev>: its history carries
-#      MoreInLaw's, and a fork merges each release without force. --restart makes <rev> the only
-#      parent and replaces main by force, for when MoreInLaw's history was rewritten and the two
-#      no longer share any (2026-11-24, C23).
+#      MoreInLaw's, and a fork merges each release without force. When <rev> carries a release tag
+#      (v[0-9]*), --push also sends a lightweight tag pointing at the PH commit in the same push.
+#      --restart makes <rev> the only parent and replaces main by force, for when MoreInLaw's
+#      history was rewritten and the two no longer share any (2026-11-24, C23).
 #
 # When the patch no longer applies, Online changed a stripped file: refresh the patch (apply
 # what still applies with --3way in a scratch copy, finish by hand, `git diff` it back) rather
@@ -65,7 +66,12 @@ done
 [[ $# -le 1 ]] || die "usage: to-philippines.sh [--push] [--restart] [--out DIR] [<rev>]"
 rev="${1:-main}"
 source_commit="$(git rev-parse --verify -q "$rev^{commit}")" || die "cannot read $rev"
-tag="$(git describe --tags --exact-match "$source_commit" 2>/dev/null || true)"
+# Prefer an explicit v* release tag name; otherwise match only v[0-9]* so test-v* tags are ignored.
+if [[ "$rev" == v[0-9]* ]] && git rev-parse -q --verify "refs/tags/$rev^{commit}" >/dev/null; then
+  tag="$rev"
+else
+  tag="$(git describe --tags --exact-match --match 'v[0-9]*' "$source_commit" 2>/dev/null || true)"
+fi
 label="${tag:+$tag, }${source_commit:0:8}"
 
 work="$(mktemp -d)"
@@ -85,9 +91,14 @@ net() { timeout --kill-after=10 "$NET_TIMEOUT" "$@"; }
 echo "Reading More-In-Philippines' main"
 net git clone -q "$PH_URL" "$ph" 2>/dev/null || { [[ -n "$out" ]] && rm -rf "$ph"; retry "could not clone $PH_URL within ${NET_TIMEOUT}s"; }
 ph_main="$(git -C "$ph" rev-parse -q --verify HEAD || true)"
+ph_has_tag=0
+if [[ -n "$tag" ]] && git -C "$ph" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+  ph_has_tag=1
+fi
 
 echo "Reading MoreInLaw's main"
-net git -C "$ph" fetch -q "$TEAM_REPO_URL" main || retry "could not read main of $TEAM_REPO_URL within ${NET_TIMEOUT}s"
+# --no-tags: never auto-follow team tags pointing at unstripped team commits into $ph.
+net git -C "$ph" fetch -q --no-tags "$TEAM_REPO_URL" main || retry "could not read main of $TEAM_REPO_URL within ${NET_TIMEOUT}s"
 team_main="$(git -C "$ph" rev-parse FETCH_HEAD)"
 if ! git -C "$ph" cat-file -e "$source_commit^{commit}" 2>/dev/null \
    || ! git -C "$ph" merge-base --is-ancestor "$source_commit" "$team_main"; then
@@ -97,6 +108,21 @@ fi
 if [[ "$restart" == 0 ]]; then
   [[ -n "$ph_main" ]] || die "More-In-Philippines has no main yet: run once with --restart"
   if git -C "$ph" merge-base --is-ancestor "$source_commit" "$ph_main"; then
+    if [[ -n "$tag" && "$ph_has_tag" == 0 ]]; then
+      ph_for_commit="$(git -C "$ph" rev-list --first-parent --parents "$ph_main" \
+        | awk -v s="$source_commit" '{for (i=2; i<=NF; i++) if ($i == s) { print $1; exit }}')"
+      if [[ -n "$ph_for_commit" ]]; then
+        if [[ "$push" == 0 ]]; then
+          echo "More-In-Philippines' main already holds $label at ${ph_for_commit:0:8}, without tag $tag. Run with --push to send the tag."
+          exit 0
+        fi
+        git -C "$ph" tag "$tag" "$ph_for_commit"
+        git -C "$ph" push -q origin "refs/tags/$tag" \
+          || retry "More-In-Philippines refused the tag push and nothing changed there. Run again."
+        echo "Sent tag $tag (${ph_for_commit:0:8}) to $PH_URL."
+        exit 0
+      fi
+    fi
     echo "More-In-Philippines' main already holds $label; nothing to send."
     exit 0
   fi
@@ -128,11 +154,6 @@ else
     || { tail -20 "$work/prod-schema.log" >&2; broken "make-prod-schema.sh failed"; }
 fi
 
-# Only now: prod-schema.sql above is built by replaying them. A fork starts its database from
-# prod-schema.sql, and a release does not update a database it already has.
-git -C "$ph" rm -r -q -f --ignore-unmatch -- db/migrations
-rm -rf -- "$ph/db/migrations"
-
 "${PH_CHECK_CMD:-$HERE/check-ph.sh}" "$ph" || broken "the copy failed check-ph.sh (above), so nothing was committed"
 
 git -C "$ph" add -A -f
@@ -157,13 +178,19 @@ if [[ "$push" == 0 ]]; then
   [[ -n "$out" ]] || echo "(built in a temporary folder; use --out DIR to keep it)"
   exit 0
 fi
+push_refs=("$commit:refs/heads/main")
+if [[ -n "$tag" && "$ph_has_tag" == 0 ]]; then
+  # Lightweight tag: no tagger identity to trip the push guard.
+  git -C "$ph" tag "$tag" "$commit"
+  push_refs+=("refs/tags/$tag")
+fi
 if [[ "$restart" == 1 ]]; then
   # The lease is the main read above, so a push someone made since is never thrown away.
   echo "Replacing More-In-Philippines' main by force."
-  git -C "$ph" push -q --force-with-lease="refs/heads/main:$ph_main" origin "$commit:refs/heads/main" \
+  git -C "$ph" push -q --force-with-lease="refs/heads/main:$ph_main" origin "${push_refs[@]}" \
     || retry "More-In-Philippines refused the push and nothing changed there. If main moved, run again."
 else
-  git -C "$ph" push -q origin "$commit:refs/heads/main" \
+  git -C "$ph" push -q origin "${push_refs[@]}" \
     || retry "More-In-Philippines refused the push and nothing changed there. If main moved, run again."
 fi
-echo "Sent to $PH_URL main."
+echo "Sent to $PH_URL main${tag:+ (and tag $tag)}."

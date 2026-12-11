@@ -132,6 +132,7 @@ test_a_release_that_cannot_be_downloaded_changes_nothing() {
   run_update 1.3.0
   [[ $STATUS -ne 0 ]] || fail "went on without the release" || return 1
   grep -q 'v1.3.0' <<<"$OUT" || fail "$OUT" || return 1
+  grep -qi 'private' <<<"$OUT" && grep -qi 'sign' <<<"$OUT" || fail "no hint about private registry sign-in: $OUT" || return 1
   ! called '^deploy-roll' || fail "rolled"
 }
 

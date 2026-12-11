@@ -133,7 +133,8 @@ main() {
 
   step 1 "Download"
   docker pull -q "$registry/setup:$tag" >/dev/null ||
-    stop "could not download $registry/setup:$tag" "check the version and this server's internet access" "" "$RUN_AGAIN"
+    stop "could not download $registry/setup:$tag" \
+      "check the version and this server's internet access (if the registry is private, sign this server in to it as root)" "" "$RUN_AGAIN"
   docker run --rm "$registry/setup:$tag" >"$STAGE/setup.tgz" ||
     stop "could not read the files of $tag" "check this server's internet access" "" "$RUN_AGAIN"
   mkdir -p "$STAGE/new"

@@ -5931,3 +5931,11 @@ ALTER TABLE public.btcpay_onchain_payments ADD CONSTRAINT btcpay_onchain_payment
 
 CREATE INDEX IF NOT EXISTS ix_btcpay_onchain_payments_bridge_open
     ON public.btcpay_onchain_payments (id) WHERE bridge_status IN ('quoted','funded');
+
+-- Mirror of db/migrations/146_audit_logs_firm_categories.sql. Widens audit_logs_category_check
+-- with a firm-local x_ prefix arm; any future rewrite must keep both our union and the x_ arm.
+ALTER TABLE public.audit_logs DROP CONSTRAINT IF EXISTS audit_logs_category_check;
+ALTER TABLE public.audit_logs ADD CONSTRAINT audit_logs_category_check CHECK (
+    category IN ('auth','account_admin','ticket','sla','badge','session','attachment','other')
+    OR category ~ '^x_[a-z0-9_]+$'
+);

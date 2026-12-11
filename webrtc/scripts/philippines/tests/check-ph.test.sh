@@ -15,11 +15,12 @@ FAIL=0
 fail() { echo "    $*"; return 1; }
 
 setup_test() {
-  mkdir -p "$T/webrtc/db" "$T/webrtc/src-rust/src" "$T/webrtc/src"
+  mkdir -p "$T/webrtc/db" "$T/webrtc/src-rust/src" "$T/webrtc/src" "$T/db/migrations"
   echo "CREATE TABLE public.host_branding (id int);" >"$T/webrtc/db/schema.sql"
   : >"$T/webrtc/db/dump.sql"
   printf '"/host/branding"\n"/host_identity"\n' >"$T/webrtc/src-rust/src/main.rs"
   echo "fetch('/api/host/branding')" >"$T/webrtc/src/branding.ts"
+  echo "SELECT 1;" >"$T/db/migrations/001_first.sql"
 }
 
 check() { "$SCRIPT" "$T" >"$T/out" 2>&1; }
@@ -28,8 +29,8 @@ t_a_minimal_tree_passes() {
   check || fail "$(cat "$T/out")"
 }
 
-t_a_tree_with_migrations_fails() {
-  mkdir -p "$T/db/migrations" && echo "SELECT 1;" >"$T/db/migrations/001_first.sql"
+t_a_tree_without_migrations_fails() {
+  rm -rf "$T/db/migrations"
   check && { fail "passed"; return; }
   grep -q "db/migrations" "$T/out" || fail "$(cat "$T/out")"
 }
