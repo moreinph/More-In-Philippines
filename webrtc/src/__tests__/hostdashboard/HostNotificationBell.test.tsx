@@ -86,6 +86,36 @@ describe('HostNotificationBell', () => {
     expect(await screen.findByText('Review report')).toBeInTheDocument();
   });
 
+  it('shows the new version and the update command for a release notice', async () => {
+    const user = userEvent.setup();
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/notifications/unread_count') return Promise.resolve({ data: { count: 1 } });
+      if (url === '/api/notifications') {
+        return Promise.resolve({
+          data: [{
+            id: 9,
+            notif_type: 'release_available',
+            title: 'A new MoreInLaw version is available',
+            body: JSON.stringify({ version: 'v1.4.0', running: 'v1.3.0' }),
+            reference_id: 1004000,
+            created_at: '2026-12-11T01:00:00Z',
+            read_at: null,
+          }],
+        });
+      }
+      return Promise.reject(new Error(`unexpected url: ${url}`));
+    });
+    render(
+      <MemoryRouter>
+        <HostNotificationBell />
+      </MemoryRouter>
+    );
+    await screen.findByText('1');
+    await user.click(screen.getByLabelText('Notifications'));
+
+    expect(await screen.findByText(/MoreInLaw v1\.4\.0 is available\. This server runs v1\.3\.0\./)).toBeInTheDocument();
+    expect(screen.getByText(/sudo \/opt\/moreinlaw\/scripts\/standard-setup\/update\.sh --web/)).toBeInTheDocument();  });
+
   it('marks everything read from Mark all as read', async () => {
     const user = userEvent.setup();
     render(

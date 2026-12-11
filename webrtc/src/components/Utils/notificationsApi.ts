@@ -36,6 +36,7 @@ export const NOTIFICATION_TYPES = [
   'payment_received',
   'room_knock',
   'probono_requested',
+  'release_available',
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
@@ -69,6 +70,9 @@ export interface NotificationBodyPayload {
   /** lost_key_decided: reinstated / declined / moved, and the new key after a move. */
   decision?: 'reinstated' | 'declined' | 'moved';
   new_npub?: string | null;
+  /** release_available: the newer release and the one this server runs, each like "v1.4.0". */
+  version?: string;
+  running?: string;
 }
 
 /**

@@ -18,6 +18,7 @@ import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
 import PaymentsOutlinedIcon from '@mui/icons-material/PaymentsOutlined';
 import PersonAddAltOutlinedIcon from '@mui/icons-material/PersonAddAltOutlined';
 import PersonOffOutlinedIcon from '@mui/icons-material/PersonOffOutlined';
+import SystemUpdateAltOutlinedIcon from '@mui/icons-material/SystemUpdateAltOutlined';
 import VpnKeyOffOutlinedIcon from '@mui/icons-material/VpnKeyOffOutlined';
 import VpnKeyOutlinedIcon from '@mui/icons-material/VpnKeyOutlined';
 import { NotificationItem, NotificationType } from '../Utils/notificationsApi';
@@ -53,6 +54,7 @@ const NOTIFICATION_ICON: Record<NotificationType, SvgIconComponent> = {
   probono_requested: AssignmentIndOutlinedIcon,
   payment_received: PaymentsOutlinedIcon,
   room_knock: MeetingRoomOutlinedIcon,
+  release_available: SystemUpdateAltOutlinedIcon,
 };
 
 interface NotificationListProps {

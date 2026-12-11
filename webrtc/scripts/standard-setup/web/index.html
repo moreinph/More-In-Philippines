@@ -51,13 +51,22 @@ a { color: var(--accent-strong); text-underline-offset: 3px; }
 .rail li[data-state="current"] { color: var(--ink); font-weight: 600; }
 .rail li[data-state="current"] .dot { border: 2px solid var(--accent); color: var(--accent-strong); background: var(--paper); }
 
-.progress { margin: 0 0 12px; color: var(--ink-2); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.progress { display: flex; align-items: center; gap: 14px; margin: 0 0 14px; color: var(--ink-2); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.progress p { margin: 0; }
 @media (min-width: 960px) { .progress { display: none; } }
+.rail li { position: relative; padding: 10px 0; }
+.rail li:not(:last-child)::after { content: ""; position: absolute; left: 11px; top: calc(50% + 12px); width: 2px; height: calc(100% - 24px); border-radius: 1px; background: var(--line); transition: background .4s var(--ease); }
+.rail li[data-state="done"]::after { background: var(--ink); }
+.progress-bar { flex: 1; max-width: 220px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.progress-bar span { display: block; width: 100%; transform: scaleX(0); transform-origin: left; height: 100%; background: var(--accent); transition: transform .4s var(--ease); }
+.spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.note { margin: 0 0 20px; padding: 14px 16px; border-radius: 12px; background: var(--warn-bg); }
 
 .card { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: clamp(22px, 5vw, 44px); box-shadow: 0 1px 2px rgba(16, 45, 55, .05), 0 12px 32px -18px rgba(16, 45, 55, .18); }
 section[data-screen] { animation: enter .42s var(--ease) both; }
 @keyframes enter { from { opacity: 0; transform: translateY(8px); } }
-@media (prefers-reduced-motion: reduce) { section[data-screen], .done-badge { animation: none; } .pill[data-status="testing"] .pulse, .pulse { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { section[data-screen], .done-badge { animation: none; } .pill[data-status="testing"] .pulse, .pulse, .spin { animation: none !important; } }
 
 h1 { font: 400 clamp(1.65rem, 4vw, 2.1rem)/1.18 var(--serif); letter-spacing: -.015em; margin: 0 0 12px; text-wrap: balance; }
 h1:focus { outline: none; }
@@ -91,6 +100,9 @@ input::placeholder { color: #7C8D93; }
 input[type="text"]:focus, input[type="password"]:focus, select:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgba(16, 45, 55, .14); }
 select[aria-invalid="true"], input[aria-invalid="true"] { border-color: var(--bad); }
 .mono-input { font-family: var(--mono) !important; letter-spacing: .02em; }
+.code-cells { display: flex; align-items: center; gap: 8px; max-width: 440px; }
+.code-cells input[type="text"] { flex: 1; width: auto; min-width: 0; padding: 10px 6px; text-align: center; font-size: 1.125rem; }
+.code-cells span { color: var(--ink-2); }
 .error { display: flex; gap: 8px; align-items: flex-start; color: var(--bad); font-size: .9375rem; margin: 8px 0 0; }
 .error svg { width: 18px; height: 18px; flex: none; margin-top: 2px; }
 .with-button { display: flex; gap: 8px; }
@@ -122,7 +134,7 @@ fieldset { border: 0; margin: 28px 0 22px; padding: 0; min-width: 0; }
 .chosen svg { width: 24px; height: 24px; color: var(--accent-strong); flex: none; }
 .chosen .change { margin-left: auto; min-height: 36px; }
 
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 0 22px; border-radius: 10px; border: 1px solid transparent; font: 600 1rem/1 var(--sans); text-decoration: none; cursor: pointer; transition: background .2s var(--ease), border-color .2s var(--ease), color .2s var(--ease); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 0 22px; border-radius: 10px; border: 1px solid transparent; font: 600 1rem/1 var(--sans); text-decoration: none; cursor: pointer; transition: background .2s var(--ease), border-color .2s var(--ease), color .2s var(--ease), transform .16s var(--ease); }
 .btn svg { width: 18px; height: 18px; }
 .primary { background: var(--accent); color: #fff; }
 .primary:hover { background: var(--accent-strong); }
@@ -150,7 +162,8 @@ ul.ready li::marker { color: var(--accent); }
 .records { width: 100%; border-collapse: collapse; font-size: .9375rem; }
 .records th { text-align: left; font-weight: 600; color: var(--ink-2); font-size: .8125rem; padding: 0 12px 8px 0; border-bottom: 1px solid var(--line); }
 .records td { padding: 14px 12px 14px 0; border-bottom: 1px solid var(--line); vertical-align: middle; }
-.records code { font: .9375rem var(--mono); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.records code { font: .9375rem var(--mono); overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+.records [data-ip], .records .btn { white-space: nowrap; }
 .records td:last-child { padding-right: 0; text-align: right; }
 @media (max-width: 560px) {
   .records thead { display: none; }
@@ -235,11 +248,37 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
 .site-facts dt { color: var(--ink-2); }
 .site-facts dd { display: flex; align-items: center; gap: 6px; margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .ready-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.versions { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; margin: 0 0 24px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--tint); }
+.versions div { display: grid; gap: 2px; }
+.versions div:last-child { text-align: right; }
+.versions small { color: var(--ink-2); font-size: .8125rem; }
+.versions strong { font: 400 1.9rem/1.1 var(--serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.versions .new strong { color: var(--accent-strong); }
+.versions svg { width: 22px; height: 22px; color: var(--ink-2); }
+@media (max-width: 560px) { .versions { grid-template-columns: minmax(0, 1fr); gap: 10px; } .versions svg { display: none; } .versions div:last-child { text-align: left; } }
+.facts-list { margin: 0 0 8px; padding-left: 1.1em; color: var(--ink-2); }
+.facts-list li { margin: 4px 0; }
+/* The mark spans three rows, so a fourth line under a step would auto-place into its 26px column. */
+ol.checks > li > :not(.mark) { grid-column: 2; }
+.check-action { margin-top: 4px; }
 .done-badge { display: grid; place-items: center; width: 56px; height: 56px; margin: 0 0 20px; border-radius: 50%; background: var(--ok); color: #fff; box-shadow: 0 10px 24px -12px rgba(43, 106, 77, .6); animation: pop .7s var(--ease) both; }
 .done-badge svg { width: 28px; height: 28px; }
 @keyframes pop { from { opacity: 0; transform: scale(.4); } }
 #confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 10; }
 .alert { margin: 20px 0 0; padding: 14px 16px; border-radius: 12px; background: var(--bad-bg); border: 1px solid var(--bad-edge); color: var(--bad); }
+.btn:active:not(:disabled) { transform: scale(.97); }
+.rail .dot, .mark { transition: background-color .2s var(--ease), border-color .2s var(--ease), color .2s var(--ease); }
+.pill { transition: background-color .2s var(--ease), color .2s var(--ease); }
+ol.checks > li, .alert, .help, .stop, .error { transition: opacity .2s var(--ease), transform .2s var(--ease); }
+ol.checks > li { @starting-style { opacity: 0; transform: translateY(4px); } }
+.alert, .help, .stop, .error { @starting-style { opacity: 0; transform: translateY(-4px); } }
+li[data-status="ok"] .mark svg { transition: opacity .2s var(--ease), transform .25s var(--ease); @starting-style { opacity: 0; transform: scale(.6); } }
+.check-text, .check-warn { transition: opacity .2s var(--ease); @starting-style { opacity: 0; } }
+.combo-list { transform-origin: top; transition: opacity .18s var(--ease), transform .18s var(--ease); @starting-style { opacity: 0; transform: scale(.97); } }
+@media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled) { transform: none; }
+  ol.checks > li, .alert, .help, .stop, .error, li[data-status="ok"] .mark svg, .combo-list { @starting-style { transform: none; } }
+}
 </style>
 </head>
 <body>
@@ -283,7 +322,7 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
   <nav class="rail" aria-label="Setup steps"><ol id="rail"></ol></nav>
 
   <main>
-    <p class="progress" id="progress" aria-live="polite"></p>
+    <div class="progress" id="progress-wrap" hidden><p id="progress" aria-live="polite"></p><div class="progress-bar" aria-hidden="true"><span id="progress-fill"></span></div></div>
     <div class="card">
 
       <section data-screen="loading">
@@ -295,8 +334,13 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
         <p class="lead">This page only works with the one-time link your server printed. Open the whole link from the server's terminal in this browser, or type its code here.</p>
         <form id="connect-form" novalidate>
           <div class="field">
-            <label for="code">Code</label>
-            <input id="code" type="text" class="mono-input" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" aria-describedby="code-error">
+            <span class="legend" id="code-label">Code</span>
+            <div class="code-cells" role="group" aria-labelledby="code-label">
+              <input id="code" type="text" class="mono-input" aria-label="Code, part 1 of 4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-error"><span aria-hidden="true">-</span>
+              <input type="text" class="mono-input" aria-label="Code, part 2 of 4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-error"><span aria-hidden="true">-</span>
+              <input type="text" class="mono-input" aria-label="Code, part 3 of 4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-error"><span aria-hidden="true">-</span>
+              <input type="text" class="mono-input" aria-label="Code, part 4 of 4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="code-error">
+            </div>
             <p class="error" id="code-error" role="alert" hidden></p>
           </div>
           <div class="actions"><div class="end"><button class="btn primary" type="submit">Continue</button></div></div>
@@ -433,6 +477,7 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
       <section data-screen="firewall" hidden>
         <h1 tabindex="-1">Open these ports in your server provider's firewall</h1>
         <p class="lead">MoreInLaw needs every one of them for its website and video calls. This page tests each from your browser and goes on only when they all pass.</p>
+        <p class="note" id="on-server-note" hidden>This browser is on the server itself, so it can't see your firewall: its tests would pass with every port closed. Open each port in your provider's firewall, then tick it.</p>
         <ul class="ports" aria-live="polite">
           <li data-port="tcp80">
             <div><div class="port-name">TCP 80 and 443</div><div class="port-why">The website and its security certificate</div></div>
@@ -457,9 +502,25 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
         <div class="actions"><button class="quiet" type="button" data-go="dns">Back</button><div class="end"><button class="btn secondary" type="button" id="retest">Test again</button><button class="btn primary" type="button" id="run" disabled>Run the checks</button></div></div>
       </section>
 
+      <section data-screen="confirm" hidden>
+        <h1 tabindex="-1">A new MoreInLaw is ready</h1>
+        <p class="lead">Your server can move to the new release now. Everyone can keep working until the restart near the end.</p>
+        <div class="versions">
+          <div><small>This server runs</small><strong data-current></strong></div>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15m0 0l-5-5m5 5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <div class="new"><small>Update to</small><strong data-target></strong></div>
+        </div>
+        <ul class="facts-list">
+          <li>The database is backed up before anything changes.</li>
+          <li>MoreInLaw is unavailable for about a minute while it restarts.</li>
+          <li>If the new version doesn't come up healthy, the previous one is put back by itself.</li>
+        </ul>        <div class="actions"><div class="end"><button class="btn primary" type="button" id="go"></button></div></div>
+      </section>
+
       <section data-screen="checks" hidden>
-        <h1 tabindex="-1">Checking your setup</h1>
-        <p class="lead">This takes a minute or two. Keep this page open.</p>
+        <h1 tabindex="-1" id="checks-title">Checking your setup</h1>
+        <div class="elapsed" id="clock" aria-hidden="true" hidden>0:00</div>
+        <p class="lead" id="checks-lead">This takes a minute or two. Keep this page open.</p>
         <ol class="checks" id="checks" aria-live="polite"></ol>
         <div class="panel" id="buckets" hidden>
           <h2>Make the buckets yourself</h2>
@@ -480,6 +541,23 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
           <div class="actions" style="border:0;padding-top:0;margin-top:20px"><button class="quiet" type="button" id="change">Change my answers</button><div class="end"><button class="btn primary" type="button" id="again">Try again</button></div></div>
         </div>
         <p class="alert" id="run-error" role="alert" hidden></p>
+      </section>
+
+      <section data-screen="updated" hidden>
+        <div class="done-badge" aria-hidden="true"><svg><use href="#i-check"/></svg></div>
+        <h1 tabindex="-1" id="updated-title">MoreInLaw is updated</h1>
+        <p class="lead" id="updated-lead"></p>
+        <dl class="site-facts">
+          <div><dt>Status</dt><dd><span class="ready-dot" aria-hidden="true"></span>Ready</dd></div>
+          <div><dt>Version</dt><dd data-new-version></dd></div>
+          <div><dt>Took</dt><dd id="took-update"></dd></div>
+        </dl>
+        <div id="updated-keep" hidden>
+          <p class="check-warn" id="updated-warn"></p>
+          <p><button class="btn secondary small-btn" type="button" data-download="#updated-error"><svg aria-hidden="true"><use href="#i-down"/></svg>Download the settings file</button></p>
+          <p class="alert" id="updated-error" role="alert" hidden></p>
+        </div>
+        <p class="muted">You can close this page. On the server it closes itself in 30 seconds.</p>
       </section>
 
       <section data-screen="keys" hidden>
@@ -559,7 +637,8 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
 const ORDER = ["firm", "website", "provider", "storage", "address", "dns", "firewall", "checks", "keys", "start"];
 // Choosing the provider and filling in its details are two screens of one step.
 const RAIL_AT = { firm: 0, website: 1, provider: 2, storage: 2, address: 3, dns: 4, firewall: 5, checks: 6, keys: 7, start: 8 };
-const RAIL = ["Your firm", "Web address", "Storage", "Server address", "DNS", "Firewall", "Checks", "Keep safe", "Start"];
+let RAIL = ["Your firm", "Web address", "Storage", "Server address", "DNS", "Firewall", "Checks", "Keep safe", "Start"];
+const UPDATE_RAIL = ["Download", "Settings", "Files", "Restart"];
 const STEP_NAMES = { "Server": "Server", "Setup details": "Your answers", "Public IP": "Server address", "DNS": "DNS records", "Firewall": "Firewall", "Storage": "Storage and buckets" };
 const STEP_SCREENS = { "Setup details": "firm", "Public IP": "address", "DNS": "dns", "Firewall": "firewall", "Storage": "storage" };
 // The same rules as install.sh's rule_* functions, with the same messages; install.sh still judges.
@@ -608,6 +687,7 @@ const PROVIDERS = {
 const state = {
   screen: "loading", info: null, admin: "link", touched: {},
   answers: { DOMAIN: "", ENDPOINT: "", REGION: "", KEY_ID: "", KEY_SECRET: "", NPUB: "", FIRM: "", PUBLIC_IP: "" },
+  update: false, newVersion: null, clock: null,
   ports: { tcp80: false, udp: {} }, since: 0, current: null, stopStep: null, claim: null, adminNpub: null, handover: null, started: false,
 };
 const $ = (s, root = document) => root.querySelector(s);
@@ -627,30 +707,43 @@ async function api(path, body) {
   return data;
 }
 
-function show(id) {
-  state.screen = id;
-  for (const s of $$("[data-screen]")) s.hidden = s.dataset.screen !== id;
-  const at = id in RAIL_AT ? RAIL_AT[id] : -1;
+function paintRail(at, allDone, progress) {
   $$("#rail li").forEach((li, i) => {
-    const st = at < 0 ? (id === "live" ? "done" : "later") : i < at ? "done" : i === at ? "current" : "later";
+    const st = allDone || i < at ? "done" : i === at ? "current" : "later";
     li.dataset.state = st;
     li.querySelector(".dot").innerHTML = st === "done" ? icon("check") : String(i + 1);
     if (st === "current") li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
   });
-  $("#progress").textContent = at >= 0 ? "Step " + (at + 1) + " of " + RAIL.length + ": " + RAIL[at] : "";
+  $("#progress-wrap").hidden = !progress;
+  if (progress) {
+    $("#progress").textContent = allDone ? "Done" : "Step " + (at + 1) + " of " + RAIL.length + " · " + RAIL[at];
+    $("#progress-fill").style.transform = "scaleX(" + (allDone ? 1 : (at + 1) / RAIL.length) + ")";
+  }
+}
+
+function show(id) {
+  state.screen = id;
+  for (const s of $$("[data-screen]")) s.hidden = s.dataset.screen !== id;
+  if (state.update) paintRail(id === "checks" ? 0 : -1, id === "updated", id === "checks" || id === "updated");
+  else {
+    const at = id in RAIL_AT ? RAIL_AT[id] : -1;
+    paintRail(at, at < 0 && id === "live", at >= 0);
+  }
   fill();
   if (id === "keys") showKeys();
   const h = $('[data-screen="' + id + '"] h1:not([hidden] h1)');
   if (h) h.focus({ preventScroll: true });
   window.scrollTo({ top: 0 });
-  if (id === "firewall") testPorts();
+  if (id === "firewall") state.info.onServer ? tickMode() : testPorts();
 }
 
 function fill() {
   const domain = RULES.DOMAIN(state.answers.DOMAIN)[0];
   const ip = RULES.PUBLIC_IP(state.answers.PUBLIC_IP)[0];
-  $$("[data-domain]").forEach(e => e.textContent = domain);
-  $$("[data-turn]").forEach(e => e.textContent = "turn." + domain);
+  // A long name wraps after a dot, never mid-word; <wbr> adds no text, so Copy still copies it whole.
+  const dotted = name => text(name).replace(/\./g, ".<wbr>");
+  $$("[data-domain]").forEach(e => e.innerHTML = dotted(domain));
+  $$("[data-turn]").forEach(e => e.innerHTML = dotted("turn." + domain));
   $$("[data-domain-url]").forEach(e => e.textContent = "https://" + domain);
   $$("[data-ip]").forEach(e => e.textContent = ip);
 }
@@ -928,7 +1021,29 @@ async function testPorts() {
   refreshRun();
 }
 function portsOpen() { return state.ports.tcp80 && Object.values(state.ports.udp).length > 0 && Object.values(state.ports.udp).every(Boolean); }
-function refreshRun() { $("#run").disabled = testing || !(portsOpen() && $("#tcp3478").checked); }
+function refreshRun() {
+  $("#run").disabled = state.info.onServer
+    ? !($$("[data-tick]").every(c => c.checked) && $("#tcp3478").checked)
+    : testing || !(portsOpen() && $("#tcp3478").checked);
+}
+function tickMode() {
+  if (!$("[data-tick]")) {
+    for (const key of ["tcp80", "udp3478", "udprange"]) {
+      $('[data-port="' + key + '"] .pill').outerHTML = '<label class="tick"><input type="checkbox" data-tick="' + key + '"> Opened</label>';
+      const more = $('[data-port="' + key + '"] [data-more]');
+      if (more) more.hidden = true;
+    }
+    $("#on-server-note").hidden = false;
+    $('[data-screen="firewall"] .lead').textContent = "MoreInLaw needs every one of them for its website and video calls.";
+    $("#retest").hidden = true;
+  }
+  refreshRun();
+}
+function ticks() {
+  const t = { tcp3478: $("#tcp3478").checked };
+  $$("[data-tick]").forEach(c => { t[c.dataset.tick] = c.checked; });
+  return t;
+}
 
 function payload() {
   const a = { ...state.answers };
@@ -941,16 +1056,21 @@ async function runChecks() {
   $("#checks").innerHTML = "";
   $("#stop").hidden = true; $("#buckets").hidden = true; $("#run-error").hidden = true;
   state.since = 0; state.current = null; state.stopStep = null; state.handover = null; state.claim = null; state.adminNpub = null;
-  try { await api("/api/run", { answers: payload(), tcp3478: $("#tcp3478").checked }); }
-  catch (e) { $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
+  state.settings = false; state.warning = ""; state.already = false;
+  $("#checks").innerHTML = '<li data-status="running" data-placeholder="1"><span class="mark" aria-hidden="true"><span class="spin"></span></span><div class="check-title">Starting the ' + (state.update ? "update" : "checks") + "…</div></li>";
+  state.current = $("#checks li");
+  if (state.update) startClock();
+  try { await api("/api/run", state.update ? {} : { answers: payload(), tcp3478: $("#tcp3478").checked, ticks: ticks() }); }
+  catch (e) { stopClock(); $("#checks").innerHTML = ""; $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
   for (;;) {
     let r;
     try { r = await api("/api/events?since=" + state.since); }
-    catch (e) { $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
+    catch (e) { stopClock(); $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
     r.events.forEach(onEvent);
     state.since = r.next;
     if (state.handover) { finishRow(); return show("keys"); }
     if (!r.running && r.exit !== null) {
+      if (state.update && r.exit === 0 && $("#stop").hidden) return updated();
       if ($("#stop").hidden) stopped(["stop", "the checks ended without saying why", "look at the server's terminal", "", "", ""]);
       return;
     }
@@ -964,18 +1084,29 @@ function onEvent(e) {
   const [kind, a, b] = e;
   const row = state.current;
   if (kind === "step") {
+    if (row && row.dataset.placeholder) { row.remove(); state.current = null; }
     finishRow();
     const li = document.createElement("li");
+    if (state.update) paintRail(Number(a) - 1, false, true);
     li.dataset.status = "running"; li.dataset.step = b;
-    li.innerHTML = '<span class="mark" aria-hidden="true"><span class="pulse"></span></span><div class="check-title">' + text(STEP_NAMES[b] || b) + "</div>";
+    li.innerHTML = '<span class="mark" aria-hidden="true"><span class="spin"></span></span><div class="check-title">' + text(STEP_NAMES[b] || b) + "</div>";
     $("#checks").append(li);
     state.current = li;
   } else if (kind === "ok" && row) {
     row.dataset.status = "ok";
     row.querySelector(".mark").innerHTML = icon("check");
     row.insertAdjacentHTML("beforeend", '<div class="check-text">' + text(a) + "</div>");
+    // "latest" is only a name until the download step says which release it was.
+    const named = state.update && row.dataset.step === "Download" && /^(?:already on )?(v?\d\S*)/.exec(a);
+    if (named) state.newVersion = named[1];
+    if (state.update && row.dataset.step === "Download") state.already = /^already on /.test(a);
+  } else if (kind === "settings" && row) {
+    state.settings = true;
+    row.insertAdjacentHTML("beforeend", '<div class="check-text check-action"><button class="btn secondary small-btn" type="button" data-download="#run-error">' + icon("down") + "Download the settings file</button></div>");
   } else if ((kind === "warn" || kind === "detail") && row) {
-    row.insertAdjacentHTML("beforeend", '<div class="' + (kind === "warn" ? "check-warn" : "check-text") + '">' + text(a) + "</div>");
+    const shown = state.update && kind === "warn" ? a.charAt(0).toUpperCase() + a.slice(1) : a;
+    if (state.update && kind === "warn") state.warning = shown;
+    row.insertAdjacentHTML("beforeend", '<div class="' + (kind === "warn" ? "check-warn" : "check-text") + '">' + text(shown) + "</div>");
   } else if (kind === "stop") {
     stopped(e);
   } else if (kind === "buckets") {
@@ -990,6 +1121,7 @@ function onEvent(e) {
 }
 
 function stopped([, what, fix, checkCmd, , status]) {
+  stopClock();
   const row = state.current;
   if (row) { row.dataset.status = "stopped"; row.querySelector(".mark").innerHTML = icon("x"); }
   state.stopStep = row ? row.dataset.step : null;
@@ -1116,19 +1248,102 @@ async function connect(code) {
     if (code || e.status !== 401) { const err = $("#code-error"); err.innerHTML = icon("alert") + "<span>" + text(e.message) + "</span>"; err.hidden = false; }
     return;
   }
+  if (state.info.mode === "update") { beginUpdate(); keepAlive(); return; }
   $("#summary").textContent = state.info.summary;
   if (!state.answers.PUBLIC_IP) { state.answers.PUBLIC_IP = state.info.publicIp || ""; $("#f-ip").value = state.answers.PUBLIC_IP; refreshForm("address"); }
   $("[data-http-link]").href = "http://" + location.hostname + (state.info.httpPort === 80 ? "" : ":" + state.info.httpPort) + "/";
   show("welcome");
-  // Tells the server the browser is still here; an hour without it and the setup page closes.
-  setInterval(() => { if (!state.started) api("/api/info").catch(() => {}); }, 60000);
+  keepAlive();
 }
 
-$("#rail").innerHTML = RAIL.map((name, i) => '<li data-state="later"><span class="dot" aria-hidden="true">' + (i + 1) + "</span>" + name + "</li>").join("");
+// Tells the server the browser is still here; an hour without it and the setup page closes.
+function keepAlive() { setInterval(() => { if (!state.started) api("/api/info").catch(() => {}); }, 60000); }
+
+function beginUpdate() {
+  const { current, target } = state.info;
+  state.update = true;
+  RAIL = UPDATE_RAIL;
+  $("#rail").innerHTML = railItems();
+  $(".rail").setAttribute("aria-label", "Update steps");
+  $(".brand-sub").textContent = "Server update";
+  document.title = "Update MoreInLaw";
+  $$("[data-current]").forEach(e => e.textContent = current);
+  $$("[data-target]").forEach(e => e.textContent = target === "latest" ? "the newest release" : target);
+  $("#checks-title").textContent = "Updating to " + (target === "latest" ? "the newest release" : target);
+  $("#go").textContent = "Update to " + (target === "latest" ? "the newest release" : target);
+  $("#checks-lead").textContent = "Keep this page open. Your server's terminal shows the same steps.";
+  $("#clock").hidden = false;
+  show("confirm");
+}
+
+function startClock() {
+  stopClock();
+  const began = Date.now(), tick = () => { state.took = fmtClock(Math.floor((Date.now() - began) / 1000)); $("#clock").textContent = state.took; };
+  tick();
+  state.clock = setInterval(tick, 1000);
+}
+function stopClock() { clearInterval(state.clock); }
+const fmtClock = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+
+async function updated() {
+  finishRow(); stopClock();
+  paintRail(RAIL.length - 1, true, true);
+  const version = state.newVersion || (state.info.target === "latest" ? "the newest release" : state.info.target);
+  $$("[data-new-version]").forEach(e => e.textContent = version);
+  $("#updated-title").textContent = state.already ? "MoreInLaw is already up to date" : "MoreInLaw is updated";
+  $("#updated-lead").textContent = state.already ? "Your server already runs " + version + "." : "Your server now runs " + version + ", and everyone can sign in again.";
+  // The new secrets exist only in this server's settings file: the warning must outlive the steps list.
+  $("#updated-keep").hidden = !state.settings;
+  $("#updated-warn").textContent = state.warning;
+  $("#took-update").textContent = state.took;
+  await sleep(700);
+  show("updated");
+}
+
+const railItems = () => RAIL.map((name, i) => '<li data-state="later"><span class="dot" aria-hidden="true">' + (i + 1) + "</span>" + name + "</li>").join("");
+$("#rail").innerHTML = railItems();
 bindForms();
 bindRegionCombo();
-$("#connect-form").addEventListener("submit", e => { e.preventDefault(); connect($("#code").value); });
+const CODE_CELLS = $$(".code-cells input");
+// Crockford's alphabet, as setup_web.py's new_code makes them: O can only be 0, I or L only 1, and U never appears.
+const codeChars = s => String(s).toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-HJKMNP-TV-Z]/g, "");
+const focusEnd = c => { c.focus(); c.setSelectionRange(c.value.length, c.value.length); };
+function refreshCode() { $("#connect-form button[type=submit]").disabled = CODE_CELLS.map(c => c.value).join("").length !== 16; }
+function setCode(from, chars, focus = true) {
+  for (let i = from; i < CODE_CELLS.length && chars; i++) { CODE_CELLS[i].value = chars.slice(0, 4); chars = chars.slice(4); }
+  if (focus) focusEnd(CODE_CELLS.find(c => c.value.length < 4) || CODE_CELLS[CODE_CELLS.length - 1]);
+  refreshCode();
+}
+CODE_CELLS.forEach((c, i) => {
+  c.addEventListener("input", () => {
+    const v = codeChars(c.value);
+    if (v.length > 4) return setCode(i, v);
+    c.value = v;
+    if (v.length === 4 && i < CODE_CELLS.length - 1) focusEnd(CODE_CELLS[i + 1]);
+    refreshCode();
+  });
+  // Hosts copy the whole link from the terminal more often than they type, so a paste fills every box.
+  c.addEventListener("paste", e => {
+    e.preventDefault();
+    const t = e.clipboardData.getData("text"), link = /code=([0-9A-Za-z-]+)/.exec(t), v = codeChars(link ? link[1] : t);
+    setCode(v.length >= 16 ? 0 : i, v);
+  });
+  c.addEventListener("keydown", e => {
+    const atStart = c.selectionStart === 0 && c.selectionEnd === 0, atEnd = c.selectionStart === c.value.length;
+    if (e.key === "Backspace" && atStart && i > 0) {
+      e.preventDefault();
+      const prev = CODE_CELLS[i - 1];
+      prev.value = prev.value.slice(0, -1);
+      focusEnd(prev);
+      refreshCode();
+    } else if (e.key === "ArrowLeft" && atStart && i > 0) { e.preventDefault(); focusEnd(CODE_CELLS[i - 1]); }
+    else if (e.key === "ArrowRight" && atEnd && i < CODE_CELLS.length - 1) { e.preventDefault(); CODE_CELLS[i + 1].focus(); CODE_CELLS[i + 1].setSelectionRange(0, 0); }
+  });
+});
+refreshCode();
+$("#connect-form").addEventListener("submit", e => { e.preventDefault(); connect(CODE_CELLS.map(c => c.value).join("-")); });
 $("#tcp3478").addEventListener("change", refreshRun);
+document.addEventListener("change", e => { if (e.target.matches("[data-tick]")) refreshRun(); });
 $("#retest").addEventListener("click", testPorts);
 $("#run").addEventListener("click", runChecks);
 $("#again").addEventListener("click", runChecks);
@@ -1139,8 +1354,8 @@ $("#buckets-ready").addEventListener("click", async e => {
   catch (err) { $("#run-error").textContent = err.message; $("#run-error").hidden = false; e.currentTarget.disabled = false; }
 });
 // Saved from a blob: some browsers cancel a plain link download from a page whose certificate they don't trust.
-$("#download").addEventListener("click", async () => {
-  $("#download-error").hidden = true;
+async function downloadSettings(error) {
+  error.hidden = true;
   try {
     const r = await fetch("/api/settings", { credentials: "same-origin", cache: "no-store" });
     if (!r.ok) throw new Error("The settings file could not be read. Try again.");
@@ -1149,15 +1364,18 @@ $("#download").addEventListener("click", async () => {
     a.download = "moreinlaw-settings.env";
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  } catch (e) { $("#download-error").textContent = e.message; $("#download-error").hidden = false; }
-});
+  } catch (e) { error.textContent = e.message; error.hidden = false; }
+}
+$("#download").addEventListener("click", () => downloadSettings($("#download-error")));
+document.addEventListener("click", e => { const b = e.target.closest("[data-download]"); if (b) downloadSettings($(b.dataset.download)); });
+$("#go").addEventListener("click", runChecks);
 $("#saved").addEventListener("change", e => { $("#to-start").disabled = !e.target.checked; });
 $("#to-start").addEventListener("click", () => show("start"));
 $("#start").addEventListener("click", start);
 $("#wait-again").addEventListener("click", waitForSite);
 
 const fromLink = (location.hash.match(/code=([0-9A-Za-z-]+)/) || [])[1];
-if (fromLink) history.replaceState(null, "", location.pathname);
+if (fromLink) { history.replaceState(null, "", location.pathname); setCode(0, codeChars(fromLink), false); }
 connect(fromLink);
 </script>
 </body>
