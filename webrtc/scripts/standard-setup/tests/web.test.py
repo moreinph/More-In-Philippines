@@ -300,6 +300,88 @@ class Ticks(SetupWebTest):
         self.assertEqual(r.status, 400)
 
 
+class UpdateMode(SetupWebTest):
+    script_body = """
+        printf 'step\t1\tDownload\n' >&"$MIL_EVENT_FD"
+        echo "$MIL_WEB|$#|$*" >"$STUB_DIR/args"
+        exit ${STUB_EXIT:-0}
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.script = os.path.join(self.dir, "update.sh")
+        with open(self.script, "w") as f:
+            f.write(stub(self.script_body))
+        os.environ["STUB_DIR"] = self.dir
+        os.environ.pop("STUB_EXIT", None)
+        self.setup = setup_web.Setup(
+            install=None, workdir=tempfile.mkdtemp(dir=self.dir), mode="update", script=self.script,
+            current="v1.3.0", target="v1.4.0", code="ABCD-EFGH-JKMN-PQRS", https_port=0, linger=0.3)
+        self.setup.start()
+        self.cookie = None
+
+    def args(self):
+        with open(os.path.join(self.dir, "args")) as f:
+            return f.read().strip()
+
+    def test_update_mode_serves_https_on_localhost_only(self):
+        self.assertEqual([s.server_address[0] for s in self.setup.servers], ["127.0.0.1"])
+        self.assertEqual((self.setup.udp_socks, self.setup.udp_ports), ([], {}))
+        r, body = self.request("GET", "/", cookie=False)
+        self.assertEqual(r.status, 200)
+        self.assertIn(b"MoreInLaw", body)
+
+    def test_update_mode_needs_the_code(self):
+        r, _ = self.request("GET", "/api/info", cookie=False)
+        self.assertEqual(r.status, 401)
+        r, _ = self.request("POST", "/api/run", {}, cookie=False)
+        self.assertEqual(r.status, 401)
+        r, _ = self.request("POST", "/api/session", {"code": "WRONG"})
+        self.assertEqual(r.status, 403)
+        self.sign_in()
+        r, _ = self.request("GET", "/api/info")
+        self.assertEqual(r.status, 200)
+
+    def test_the_page_served_has_the_update_screens(self):
+        _, body = self.request("GET", "/", cookie=False)
+        for screen in (b'data-screen="confirm"', b'data-screen="checks"', b'data-screen="updated"', b'id="updated-keep"'):
+            self.assertIn(screen, body)
+
+    def test_update_info_reports_current_and_target(self):
+        self.sign_in()
+        _, body = self.request("GET", "/api/info")
+        self.assertEqual((body["mode"], body["current"], body["target"]), ("update", "v1.3.0", "v1.4.0"))
+
+    def test_update_run_needs_no_answers_or_ports_and_passes_the_target(self):
+        self.sign_in()
+        r, body = self.request("POST", "/api/run", {})
+        self.assertEqual(r.status, 200, body)
+        body = self.wait_exit()
+        self.assertEqual((body["exit"], body["events"]), (0, [["step", "1", "Download"]]))
+        self.assertEqual(self.args(), "1|1|v1.4.0")
+        # Try again after a failure runs it again, and "latest" means no argument at all.
+        self.setup.target = "latest"
+        r, _ = self.request("POST", "/api/run", {})
+        self.assertEqual(r.status, 200)
+        self.wait_exit()
+        self.assertEqual(self.args(), "1|0|")
+
+    def test_a_finished_update_closes_the_page_after_it_was_read_and_returns_its_exit_code(self):
+        os.environ["STUB_EXIT"] = "0"
+        self.sign_in()
+        self.request("POST", "/api/run", {})
+        self.wait_exit()
+        self.assertTrue(self.setup.done.wait(5), "the page stayed open after the exit was read")
+        self.assertEqual(self.setup.wait(), 0)
+
+    def test_a_failed_update_keeps_the_page_open_for_try_again(self):
+        os.environ["STUB_EXIT"] = "1"
+        self.sign_in()
+        self.request("POST", "/api/run", {})
+        self.assertEqual(self.wait_exit()["exit"], 1)
+        self.assertFalse(self.setup.done.wait(2), "closed although the Host may press Try again")
+
+
 class Terminal(unittest.TestCase):
     def test_the_link_is_clickable_only_on_a_terminal(self):
         url = "http://203.0.113.10/#code=ABCD"

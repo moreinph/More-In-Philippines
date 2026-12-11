@@ -245,6 +245,17 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
 .site-facts dt { color: var(--ink-2); }
 .site-facts dd { display: flex; align-items: center; gap: 6px; margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .ready-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.versions { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; margin: 0 0 24px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--tint); }
+.versions div { display: grid; gap: 2px; }
+.versions div:last-child { text-align: right; }
+.versions small { color: var(--ink-2); font-size: .8125rem; }
+.versions strong { font: 400 1.9rem/1.1 var(--serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.versions .new strong { color: var(--accent-strong); }
+.versions svg { width: 22px; height: 22px; color: var(--ink-2); }
+@media (max-width: 560px) { .versions { grid-template-columns: minmax(0, 1fr); gap: 10px; } .versions svg { display: none; } .versions div:last-child { text-align: left; } }
+.facts-list { margin: 0 0 8px; padding-left: 1.1em; color: var(--ink-2); }
+.facts-list li { margin: 4px 0; }
+.check-action { grid-column: 2; margin-top: 4px; }
 .done-badge { display: grid; place-items: center; width: 56px; height: 56px; margin: 0 0 20px; border-radius: 50%; background: var(--ok); color: #fff; box-shadow: 0 10px 24px -12px rgba(43, 106, 77, .6); animation: pop .7s var(--ease) both; }
 .done-badge svg { width: 28px; height: 28px; }
 @keyframes pop { from { opacity: 0; transform: scale(.4); } }
@@ -481,9 +492,25 @@ li[data-status="ok"] .mark svg { transition: opacity .2s var(--ease), transform 
         <div class="actions"><button class="quiet" type="button" data-go="dns">Back</button><div class="end"><button class="btn secondary" type="button" id="retest">Test again</button><button class="btn primary" type="button" id="run" disabled>Run the checks</button></div></div>
       </section>
 
+      <section data-screen="confirm" hidden>
+        <h1 tabindex="-1">A new MoreInLaw is ready</h1>
+        <p class="lead">Your server can move to the new release now. Everyone can keep working until the restart near the end.</p>
+        <div class="versions">
+          <div><small>This server runs</small><strong data-current></strong></div>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h15m0 0l-5-5m5 5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <div class="new"><small>Update to</small><strong data-target></strong></div>
+        </div>
+        <ul class="facts-list">
+          <li>The database is backed up before anything changes.</li>
+          <li>MoreInLaw is unavailable for about a minute while it restarts.</li>
+          <li>If the new version doesn't come up healthy, the previous one is put back by itself.</li>
+        </ul>        <div class="actions"><div class="end"><button class="btn primary" type="button" id="go"></button></div></div>
+      </section>
+
       <section data-screen="checks" hidden>
-        <h1 tabindex="-1">Checking your setup</h1>
-        <p class="lead">This takes a minute or two. Keep this page open.</p>
+        <h1 tabindex="-1" id="checks-title">Checking your setup</h1>
+        <div class="elapsed" id="clock" aria-hidden="true" hidden>0:00</div>
+        <p class="lead" id="checks-lead">This takes a minute or two. Keep this page open.</p>
         <ol class="checks" id="checks" aria-live="polite"></ol>
         <div class="panel" id="buckets" hidden>
           <h2>Make the buckets yourself</h2>
@@ -504,6 +531,23 @@ li[data-status="ok"] .mark svg { transition: opacity .2s var(--ease), transform 
           <div class="actions" style="border:0;padding-top:0;margin-top:20px"><button class="quiet" type="button" id="change">Change my answers</button><div class="end"><button class="btn primary" type="button" id="again">Try again</button></div></div>
         </div>
         <p class="alert" id="run-error" role="alert" hidden></p>
+      </section>
+
+      <section data-screen="updated" hidden>
+        <div class="done-badge" aria-hidden="true"><svg><use href="#i-check"/></svg></div>
+        <h1 tabindex="-1" id="updated-title">MoreInLaw is updated</h1>
+        <p class="lead" id="updated-lead"></p>
+        <dl class="site-facts">
+          <div><dt>Status</dt><dd><span class="ready-dot" aria-hidden="true"></span>Ready</dd></div>
+          <div><dt>Version</dt><dd data-new-version></dd></div>
+          <div><dt>Took</dt><dd id="took-update"></dd></div>
+        </dl>
+        <div id="updated-keep" hidden>
+          <p class="check-warn" id="updated-warn"></p>
+          <p><button class="btn secondary small-btn" type="button" data-download="#updated-error"><svg aria-hidden="true"><use href="#i-down"/></svg>Download the settings file</button></p>
+          <p class="alert" id="updated-error" role="alert" hidden></p>
+        </div>
+        <p class="muted">You can close this page. On the server it closes itself in 30 seconds.</p>
       </section>
 
       <section data-screen="keys" hidden>
@@ -583,7 +627,8 @@ li[data-status="ok"] .mark svg { transition: opacity .2s var(--ease), transform 
 const ORDER = ["firm", "website", "provider", "storage", "address", "dns", "firewall", "checks", "keys", "start"];
 // Choosing the provider and filling in its details are two screens of one step.
 const RAIL_AT = { firm: 0, website: 1, provider: 2, storage: 2, address: 3, dns: 4, firewall: 5, checks: 6, keys: 7, start: 8 };
-const RAIL = ["Your firm", "Web address", "Storage", "Server address", "DNS", "Firewall", "Checks", "Keep safe", "Start"];
+let RAIL = ["Your firm", "Web address", "Storage", "Server address", "DNS", "Firewall", "Checks", "Keep safe", "Start"];
+const UPDATE_RAIL = ["Download", "Settings", "Files", "Restart"];
 const STEP_NAMES = { "Server": "Server", "Setup details": "Your answers", "Public IP": "Server address", "DNS": "DNS records", "Firewall": "Firewall", "Storage": "Storage and buckets" };
 const STEP_SCREENS = { "Setup details": "firm", "Public IP": "address", "DNS": "dns", "Firewall": "firewall", "Storage": "storage" };
 // The same rules as install.sh's rule_* functions, with the same messages; install.sh still judges.
@@ -632,6 +677,7 @@ const PROVIDERS = {
 const state = {
   screen: "loading", info: null, admin: "link", touched: {},
   answers: { DOMAIN: "", ENDPOINT: "", REGION: "", KEY_ID: "", KEY_SECRET: "", NPUB: "", FIRM: "", PUBLIC_IP: "" },
+  update: false, newVersion: null, clock: null,
   ports: { tcp80: false, udp: {} }, since: 0, current: null, stopStep: null, claim: null, adminNpub: null, handover: null, started: false,
 };
 const $ = (s, root = document) => root.querySelector(s);
@@ -651,20 +697,27 @@ async function api(path, body) {
   return data;
 }
 
-function show(id) {
-  state.screen = id;
-  for (const s of $$("[data-screen]")) s.hidden = s.dataset.screen !== id;
-  const at = id in RAIL_AT ? RAIL_AT[id] : -1;
+function paintRail(at, allDone, progress) {
   $$("#rail li").forEach((li, i) => {
-    const st = at < 0 ? (id === "live" ? "done" : "later") : i < at ? "done" : i === at ? "current" : "later";
+    const st = allDone || i < at ? "done" : i === at ? "current" : "later";
     li.dataset.state = st;
     li.querySelector(".dot").innerHTML = st === "done" ? icon("check") : String(i + 1);
     if (st === "current") li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
   });
-  $("#progress-wrap").hidden = at < 0;
-  if (at >= 0) {
-    $("#progress").textContent = "Step " + (at + 1) + " of " + RAIL.length + " · " + RAIL[at];
-    $("#progress-fill").style.transform = "scaleX(" + (at + 1) / RAIL.length + ")";
+  $("#progress-wrap").hidden = !progress;
+  if (progress) {
+    $("#progress").textContent = allDone ? "Done" : "Step " + (at + 1) + " of " + RAIL.length + " · " + RAIL[at];
+    $("#progress-fill").style.transform = "scaleX(" + (allDone ? 1 : (at + 1) / RAIL.length) + ")";
+  }
+}
+
+function show(id) {
+  state.screen = id;
+  for (const s of $$("[data-screen]")) s.hidden = s.dataset.screen !== id;
+  if (state.update) paintRail(id === "checks" ? 0 : -1, id === "updated", id === "checks" || id === "updated");
+  else {
+    const at = id in RAIL_AT ? RAIL_AT[id] : -1;
+    paintRail(at, at < 0 && id === "live", at >= 0);
   }
   fill();
   if (id === "keys") showKeys();
@@ -993,18 +1046,21 @@ async function runChecks() {
   $("#checks").innerHTML = "";
   $("#stop").hidden = true; $("#buckets").hidden = true; $("#run-error").hidden = true;
   state.since = 0; state.current = null; state.stopStep = null; state.handover = null; state.claim = null; state.adminNpub = null;
-  $("#checks").innerHTML = '<li data-status="running" data-placeholder="1"><span class="mark" aria-hidden="true"><span class="spin"></span></span><div class="check-title">Starting the checks…</div></li>';
+  state.settings = false; state.warning = ""; state.already = false;
+  $("#checks").innerHTML = '<li data-status="running" data-placeholder="1"><span class="mark" aria-hidden="true"><span class="spin"></span></span><div class="check-title">Starting the ' + (state.update ? "update" : "checks") + "…</div></li>";
   state.current = $("#checks li");
-  try { await api("/api/run", { answers: payload(), tcp3478: $("#tcp3478").checked, ticks: ticks() }); }
-  catch (e) { $("#checks").innerHTML = ""; $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
+  if (state.update) startClock();
+  try { await api("/api/run", state.update ? {} : { answers: payload(), tcp3478: $("#tcp3478").checked, ticks: ticks() }); }
+  catch (e) { stopClock(); $("#checks").innerHTML = ""; $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
   for (;;) {
     let r;
     try { r = await api("/api/events?since=" + state.since); }
-    catch (e) { $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
+    catch (e) { stopClock(); $("#run-error").textContent = e.message; $("#run-error").hidden = false; return; }
     r.events.forEach(onEvent);
     state.since = r.next;
     if (state.handover) { finishRow(); return show("keys"); }
     if (!r.running && r.exit !== null) {
+      if (state.update && r.exit === 0 && $("#stop").hidden) return updated();
       if ($("#stop").hidden) stopped(["stop", "the checks ended without saying why", "look at the server's terminal", "", "", ""]);
       return;
     }
@@ -1021,6 +1077,7 @@ function onEvent(e) {
     if (row && row.dataset.placeholder) { row.remove(); state.current = null; }
     finishRow();
     const li = document.createElement("li");
+    if (state.update) paintRail(Number(a) - 1, false, true);
     li.dataset.status = "running"; li.dataset.step = b;
     li.innerHTML = '<span class="mark" aria-hidden="true"><span class="spin"></span></span><div class="check-title">' + text(STEP_NAMES[b] || b) + "</div>";
     $("#checks").append(li);
@@ -1029,8 +1086,17 @@ function onEvent(e) {
     row.dataset.status = "ok";
     row.querySelector(".mark").innerHTML = icon("check");
     row.insertAdjacentHTML("beforeend", '<div class="check-text">' + text(a) + "</div>");
+    // "latest" is only a name until the download step says which release it was.
+    const named = state.update && row.dataset.step === "Download" && /^(?:already on )?(v?\d\S*)/.exec(a);
+    if (named) state.newVersion = named[1];
+    if (state.update && row.dataset.step === "Download") state.already = /^already on /.test(a);
+  } else if (kind === "settings" && row) {
+    state.settings = true;
+    row.insertAdjacentHTML("beforeend", '<div class="check-text check-action"><button class="btn secondary small-btn" type="button" data-download="#run-error">' + icon("down") + "Download the settings file</button></div>");
   } else if ((kind === "warn" || kind === "detail") && row) {
-    row.insertAdjacentHTML("beforeend", '<div class="' + (kind === "warn" ? "check-warn" : "check-text") + '">' + text(a) + "</div>");
+    const shown = state.update && kind === "warn" ? a.charAt(0).toUpperCase() + a.slice(1) : a;
+    if (state.update && kind === "warn") state.warning = shown;
+    row.insertAdjacentHTML("beforeend", '<div class="' + (kind === "warn" ? "check-warn" : "check-text") + '">' + text(shown) + "</div>");
   } else if (kind === "stop") {
     stopped(e);
   } else if (kind === "buckets") {
@@ -1045,6 +1111,7 @@ function onEvent(e) {
 }
 
 function stopped([, what, fix, checkCmd, , status]) {
+  stopClock();
   const row = state.current;
   if (row) { row.dataset.status = "stopped"; row.querySelector(".mark").innerHTML = icon("x"); }
   state.stopStep = row ? row.dataset.step : null;
@@ -1171,15 +1238,60 @@ async function connect(code) {
     if (code || e.status !== 401) { const err = $("#code-error"); err.innerHTML = icon("alert") + "<span>" + text(e.message) + "</span>"; err.hidden = false; }
     return;
   }
+  if (state.info.mode === "update") { beginUpdate(); keepAlive(); return; }
   $("#summary").textContent = state.info.summary;
   if (!state.answers.PUBLIC_IP) { state.answers.PUBLIC_IP = state.info.publicIp || ""; $("#f-ip").value = state.answers.PUBLIC_IP; refreshForm("address"); }
   $("[data-http-link]").href = "http://" + location.hostname + (state.info.httpPort === 80 ? "" : ":" + state.info.httpPort) + "/";
   show("welcome");
-  // Tells the server the browser is still here; an hour without it and the setup page closes.
-  setInterval(() => { if (!state.started) api("/api/info").catch(() => {}); }, 60000);
+  keepAlive();
 }
 
-$("#rail").innerHTML = RAIL.map((name, i) => '<li data-state="later"><span class="dot" aria-hidden="true">' + (i + 1) + "</span>" + name + "</li>").join("");
+// Tells the server the browser is still here; an hour without it and the setup page closes.
+function keepAlive() { setInterval(() => { if (!state.started) api("/api/info").catch(() => {}); }, 60000); }
+
+function beginUpdate() {
+  const { current, target } = state.info;
+  state.update = true;
+  RAIL = UPDATE_RAIL;
+  $("#rail").innerHTML = railItems();
+  $(".rail").setAttribute("aria-label", "Update steps");
+  $(".brand-sub").textContent = "Server update";
+  document.title = "Update MoreInLaw";
+  $$("[data-current]").forEach(e => e.textContent = current);
+  $$("[data-target]").forEach(e => e.textContent = target === "latest" ? "the newest release" : target);
+  $("#checks-title").textContent = "Updating to " + (target === "latest" ? "the newest release" : target);
+  $("#go").textContent = "Update to " + (target === "latest" ? "the newest release" : target);
+  $("#checks-lead").textContent = "Keep this page open. Your server's terminal shows the same steps.";
+  $("#clock").hidden = false;
+  show("confirm");
+}
+
+function startClock() {
+  stopClock();
+  const began = Date.now(), tick = () => { state.took = fmtClock(Math.floor((Date.now() - began) / 1000)); $("#clock").textContent = state.took; };
+  tick();
+  state.clock = setInterval(tick, 1000);
+}
+function stopClock() { clearInterval(state.clock); }
+const fmtClock = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+
+async function updated() {
+  finishRow(); stopClock();
+  paintRail(RAIL.length - 1, true, true);
+  const version = state.newVersion || (state.info.target === "latest" ? "the newest release" : state.info.target);
+  $$("[data-new-version]").forEach(e => e.textContent = version);
+  $("#updated-title").textContent = state.already ? "MoreInLaw is already up to date" : "MoreInLaw is updated";
+  $("#updated-lead").textContent = state.already ? "Your server already runs " + version + "." : "Your server now runs " + version + ", and everyone can sign in again.";
+  // The new secrets exist only in this server's settings file: the warning must outlive the steps list.
+  $("#updated-keep").hidden = !state.settings;
+  $("#updated-warn").textContent = state.warning;
+  $("#took-update").textContent = state.took;
+  await sleep(700);
+  show("updated");
+}
+
+const railItems = () => RAIL.map((name, i) => '<li data-state="later"><span class="dot" aria-hidden="true">' + (i + 1) + "</span>" + name + "</li>").join("");
+$("#rail").innerHTML = railItems();
 bindForms();
 bindRegionCombo();
 $("#connect-form").addEventListener("submit", e => { e.preventDefault(); connect($("#code").value); });
@@ -1195,8 +1307,8 @@ $("#buckets-ready").addEventListener("click", async e => {
   catch (err) { $("#run-error").textContent = err.message; $("#run-error").hidden = false; e.currentTarget.disabled = false; }
 });
 // Saved from a blob: some browsers cancel a plain link download from a page whose certificate they don't trust.
-$("#download").addEventListener("click", async () => {
-  $("#download-error").hidden = true;
+async function downloadSettings(error) {
+  error.hidden = true;
   try {
     const r = await fetch("/api/settings", { credentials: "same-origin", cache: "no-store" });
     if (!r.ok) throw new Error("The settings file could not be read. Try again.");
@@ -1205,8 +1317,11 @@ $("#download").addEventListener("click", async () => {
     a.download = "moreinlaw-settings.env";
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  } catch (e) { $("#download-error").textContent = e.message; $("#download-error").hidden = false; }
-});
+  } catch (e) { error.textContent = e.message; error.hidden = false; }
+}
+$("#download").addEventListener("click", () => downloadSettings($("#download-error")));
+document.addEventListener("click", e => { const b = e.target.closest("[data-download]"); if (b) downloadSettings($(b.dataset.download)); });
+$("#go").addEventListener("click", runChecks);
 $("#saved").addEventListener("change", e => { $("#to-start").disabled = !e.target.checked; });
 $("#to-start").addEventListener("click", () => show("start"));
 $("#start").addEventListener("click", start);
