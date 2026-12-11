@@ -158,6 +158,13 @@ mod tests {
                 .execute(&self.pool)
                 .await
                 .unwrap();
+            // created_by_user_id is NOT NULL but its FK is ON DELETE SET NULL, so deleting the
+            // user while a block still exists fails.
+            sqlx::query("DELETE FROM public.calendar_events WHERE owner_user_id = $1")
+                .bind(self.lawyer)
+                .execute(&self.pool)
+                .await
+                .unwrap();
             sqlx::query("DELETE FROM public.users WHERE id = ANY($1)")
                 .bind(vec![self.lawyer, self.client])
                 .execute(&self.pool)
