@@ -35,7 +35,6 @@ import MicOffIcon from "@mui/icons-material/MicOff";
 import VideocamIcon from "@mui/icons-material/Videocam";
 import VideocamOffIcon from "@mui/icons-material/VideocamOff";
 import SettingsIcon from "@mui/icons-material/Settings";
-import NetworkCheckIcon from "@mui/icons-material/NetworkCheck";
 import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 import ScreenShareIcon from "@mui/icons-material/ScreenShare";
 import StopScreenShareIcon from "@mui/icons-material/StopScreenShare";
@@ -5953,25 +5952,11 @@ const buildDspChainSafe = async (
             <DockControl
               label="Devices"
               ariaLabel="Device settings"
+              // The quality dot sits here because the diagnostics switch is inside the dialog this opens.
+              tooltip={remotePeerIds.length > 0 ? `${qualityLabel[connQuality]}. Device settings` : "Device settings"}
               icon={<SettingsIcon />}
-              onClick={() => setShowSettings(true)}
-            />
-          )}
-
-          {/* Connection diagnostics — the only way back once the panel's X has persisted a
-              dismissal, which previously stranded anyone without DevTools. */}
-          {!isPhone && (
-            // The quality dot used to be a separate 10px circle after this button, with its meaning
-            // only in a hover tooltip. It now sits on the button itself, and the tooltip names it.
-            <DockControl
-              label="Network"
-              ariaLabel={diagPanelVisible ? "Hide connection diagnostics" : "Show connection diagnostics"}
-              tooltip={`${remotePeerIds.length > 0 ? `${qualityLabel[connQuality]}. ` : ""}${diagPanelVisible ? "Hide connection diagnostics" : "Show connection diagnostics"}`}
-              icon={<NetworkCheckIcon />}
-              tone={diagPanelVisible ? "on" : "neutral"}
-              pressed={diagPanelVisible}
               statusColor={remotePeerIds.length > 0 ? qualityColor[connQuality] : undefined}
-              onClick={toggleDiagPanel}
+              onClick={() => setShowSettings(true)}
             />
           )}
 
@@ -5981,7 +5966,7 @@ const buildDspChainSafe = async (
             centred. It carries Leave and, for the lawyer, End Session behind Leave's menu.
             `ml` is a hard separation, not styling: the centre group is centred on the whole
             bar while this zone is right-aligned, so once the panel narrows the shell the two
-            meet in the middle and Leave lands on top of the diagnostics button. A margin the
+            meet in the middle and Leave lands on top of the Devices button. A margin the
             centred group cannot be pushed through is what keeps them apart at every width.
             `flexShrink: 0` because these are the two destructive actions — they must never
             compress into each other. */}
@@ -6050,25 +6035,6 @@ const buildDspChainSafe = async (
           <ListItemText>Device settings</ListItemText>
         </MenuItem>
 
-        <MenuItem onClick={() => { setMoreAnchor(null); toggleDiagPanel(); }}>
-          <ListItemIcon><NetworkCheckIcon fontSize="small" /></ListItemIcon>
-          <ListItemText>{diagPanelVisible ? "Hide connection diagnostics" : "Show connection diagnostics"}</ListItemText>
-        </MenuItem>
-
-        {/* Not a command — the bar's quality dot, restated as something a touch device can
-            actually read. `disabled` blocks the click, so keep it legible rather than letting
-            it grey out to the disabled colour. */}
-        {remotePeerIds.length > 0 && (
-          <MenuItem disabled sx={{ "&.Mui-disabled": { opacity: 1 } }}>
-            <ListItemIcon>
-              <Box sx={{ width: 10, height: 10, borderRadius: "50%", bgcolor: qualityColor[connQuality] }} />
-            </ListItemIcon>
-            <ListItemText slotProps={{ primary: { variant: "body2", color: "text.secondary" } }}>
-              {qualityLabel[connQuality]}
-            </ListItemText>
-          </MenuItem>
-        )}
-
         {role === "admin" && [
           <Divider key="end-session-divider" />,
           // Same handler and same confirm dialog as the desktop button; only the position
@@ -6133,6 +6099,12 @@ const buildDspChainSafe = async (
         initialNoiseCancel={noiseCancellation}
         initialVoiceEnhance={voiceEnhancement}
         initialSpeakerId={speakerDeviceId}
+        network={{
+          label: remotePeerIds.length > 0 ? qualityLabel[connQuality] : "No remote peers",
+          color: remotePeerIds.length > 0 ? qualityColor[connQuality] : undefined,
+          diagVisible: diagPanelVisible,
+          onToggleDiag: toggleDiagPanel,
+        }}
         onClose={(selected) => {
           setShowSettings(false);
           // Independent of the DSP "changed" gate below -- reapplying the same sink id

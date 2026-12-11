@@ -1,7 +1,23 @@
-import { alpha, createTheme, Theme } from '@mui/material/styles';
+import { alpha, createTheme, keyframes, Theme } from '@mui/material/styles';
 import { Shadows } from '@mui/material/styles';
+import Fade from '@mui/material/Fade';
 
 export type ThemeMode = 'light' | 'dark';
+
+const STRONG_EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
+const MOTION_OK = '@media (prefers-reduced-motion: no-preference)';
+const pressFeedback = { [MOTION_OK]: { '&:active': { transform: 'scale(0.97)' } } };
+const dialogIn = keyframes({ from: { transform: 'scale(0.96)' } });
+// 'auto' scales with the menu's height, so a long menu took well over 300 ms to open.
+// Fade, not Grow: Grow's start scale is fixed at 0.75, so menus looked like they appeared from nothing.
+const quickPopup = {
+  transitionDuration: { enter: 200, exit: 150 },
+  slots: { transition: Fade },
+  slotProps: { transition: { easing: STRONG_EASE_OUT } },
+};
+const popupIn = keyframes({ from: { transform: 'scale(0.95)' } });
+// Popover sets the paper's transform-origin to its anchor, so this grows out of the button that opened it.
+const popupPaper = { styleOverrides: { paper: { [MOTION_OK]: { animation: `${popupIn} 200ms ${STRONG_EASE_OUT}` } } } };
 
 declare module '@mui/material/styles' {
   interface Palette {
@@ -236,6 +252,8 @@ export function buildTheme(mode: ThemeMode, embed = false): Theme {
     // ── Shadows ───────────────────────────────────────────────────────────
     shadows: customShadows,
 
+    // Only easeOut: Fade and Grow open on easeInOut, and a strong ease-in-out starts them slowly.
+    transitions: { easing: { easeOut: STRONG_EASE_OUT } },
     // ── Component overrides ──────────────────────────────────────────────
     components: {
       // Native checkboxes and radios fall back to the browser's blue, which is outside the
@@ -252,6 +270,10 @@ export function buildTheme(mode: ThemeMode, embed = false): Theme {
         styleOverrides: {
           root: ({ theme, ownerState }) => ({
             boxShadow: 'none',
+            transition: theme.transitions.create(['background-color', 'box-shadow', 'border-color', 'color', 'transform'], {
+              duration: theme.transitions.duration.short,
+            }),
+            ...pressFeedback,
             '&:hover': { boxShadow: 'none' },
             '&:active': { boxShadow: 'none' },
             '&.Mui-focusVisible': { boxShadow: 'none' },
@@ -361,6 +383,16 @@ export function buildTheme(mode: ThemeMode, embed = false): Theme {
           },
         },
       }),
+      MuiIconButton: {
+        styleOverrides: {
+          root: ({ theme }) => ({
+            transition: theme.transitions.create(['background-color', 'transform'], { duration: theme.transitions.duration.shortest }),
+            ...pressFeedback,
+          }),
+        },
+      },
+      MuiMenu: { defaultProps: quickPopup, ...popupPaper },
+      MuiPopover: { defaultProps: quickPopup, ...popupPaper },
       MuiTooltip: {
         styleOverrides: {
           tooltip: {
@@ -373,6 +405,8 @@ export function buildTheme(mode: ThemeMode, embed = false): Theme {
         styleOverrides: {
           paper: ({ theme }) => ({
             boxShadow: dialogShadow,
+            // Transform only: the Fade around the paper already carries opacity, and is all reduced motion keeps.
+            [MOTION_OK]: { animation: `${dialogIn} 200ms ${STRONG_EASE_OUT}` },
             ...(isDark && !embed && { borderRadius: 8, border: `1px solid ${theme.palette.divider}` }),
             ...(embed && { borderRadius: 18 }),
           }),
