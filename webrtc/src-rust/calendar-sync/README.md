@@ -1,4 +1,4 @@
-# MoreInLaw-Calendar-Sync
+# calendar-sync
 
 Shows a law firm's existing calendar inside MoreInLaw. The firm keeps its calendar where it is
 (Google Calendar, Outlook, its own website); this crate reads it and turns each appointment into a
@@ -17,11 +17,9 @@ Firm's calendar  ─────────────────────
 (ICS link; CSV, JSON planned)  ◄──────────────  (two-way, planned: MoreInLaw's own bookings)
 ```
 
-- **Pull mode.** MoreInLaw-Online's backend uses this crate as a library and runs `sync_source` for
+- **Pull mode.** The backend in this workspace uses this crate as a library and runs `sync_source` for
   the firm's calendar link on a schedule (for example every 5 minutes). The firm only pastes a link
   into its settings. Each connected instance pulls on its own.
-- **Push mode (planned).** A command-line tool, `moreinlaw-calendar-sync`, for calendars that can't
-  be reached from the internet. The firm runs it and it sends blocks to each instance.
 
 Synced events land in the instance's **database**, not only on Nostr, because the mobile app's
 built-in booking and calendar screens read only the database.
@@ -51,10 +49,6 @@ built-in booking and calendar screens read only the database.
 
 Planned: a `kernel` feature (mapping events to 50-minute slots) and a `sync` feature (two-way).
 
-```toml
-moreinlaw-calendar-sync = "0.2"
-```
-
 ## Modules
 
 | Module | Holds |
@@ -74,30 +68,19 @@ moreinlaw-calendar-sync = "0.2"
 ## Status
 
 Early. Working: the ICS reader (Google Calendar, Outlook) with repeating events, HTTP fetching
-with caching and size limits, diffing, the in-memory store, the sync run, and the `--dry-run`
-command with `--watch`. Not yet built: the CSV and JSON readers, slot mapping, push mode and the
-two-way writers. Expect the API to change before 1.0.
+with caching and size limits, diffing, the in-memory store, and the sync run. Not yet built: the
+backend wiring (tables, worker), the CSV and JSON readers, slot mapping and the two-way writers. Expect the API to change before 1.0.
 
 ## Tests
 
 ```bash
-cargo test
-cargo test --all-features
+cargo test -p calendar-sync
+cargo test -p calendar-sync --all-features
 ```
 
-## Command line
+## History
 
-Only `--dry-run` exists so far. It reads one ICS calendar (a file or a link) and prints the busy
-blocks it would import, writing nothing:
-```bash
-    moreinlaw-calendar-sync --dry-run calendar.ics
-    moreinlaw-calendar-sync --dry-run "https://calendar.google.com/calendar/ical/.../basic.ics" --tz Asia/Manila
-    moreinlaw-calendar-sync --dry-run "https://calendar.google.com/calendar/ical/.../basic.ics" --watch 5
-```
-
-`--watch <minutes>` (links only) runs the real sync loop in memory and prints each run: `not
-modified`, `+added ~changed -removed` with the blocks, or the error and how many blocks were kept.
-Stop it with Ctrl-C.
-
-`--full` also prints event titles. A secret calendar link typed on the command line ends up in
-your shell history, so prefer a downloaded file for private calendars.
+This was the separate `moreinlaw-calendar-sync` crate (crates.io 0.1.0 and 0.2.0). It was moved here
+with its commit history so the sync lives with the app that runs it. The command-line tool was
+dropped; the backend worker replaces it. Requirements and design decisions:
+`webrtc/docs/calendar/calendar-sync-requirements.md`.

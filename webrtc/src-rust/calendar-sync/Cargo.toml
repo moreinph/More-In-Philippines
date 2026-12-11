@@ -1,36 +1,25 @@
 [package]
-name = "moreinlaw-calendar-sync"
+name = "calendar-sync"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
-license = "MIT"
-description = "Reads a law firm's existing calendar into every MoreInLaw instance as busy blocks."
-repository = "https://github.com/MoreInLaw/MoreInLaw-Calendar-Sync"
-readme = "README.md"
-keywords = ["calendar", "ical", "sync", "moreinlaw"]
-categories = ["date-and-time"]
-exclude = ["/.plan", "/REQUIREMENTS.md", "/.ngit", "/scripts"]
+publish = false
+description = "Reads a law firm's existing calendar into MoreInLaw as busy blocks."
 
 [features]
 default = ["fetch"]
 fetch = ["dep:reqwest", "dep:tokio"]
-#kernel = ["dep:moreinlaw-kernel"]
-#sync = ["dep:libdav", "fetch"]
 
 [dependencies]
-chrono = "0.4.45"
-icalendar = { version = "0.17.17", features = ["recurrence"] }
-serde = "1.0.230"
-serde_json = "1.0.157"
-csv = "1.4.0"
+chrono = "0.4"
+chrono-tz = "0.10"
+icalendar = { version = "0.17", features = ["recurrence"] }
+thiserror = "2"
 
-reqwest = {version = "0.13.5", optional = true}
-#libdav = {version = "0.12.0", optional = true}
-#moreinlaw-kernel = {version = "0.6.0", optional = true}
-thiserror = "2.0.21"
-chrono-tz = "0.10.4"
-tokio = { version = "1.54.1", features = ["macros", "rt", "net", "time"], optional = true}
+# 0.12 to match the backend, so the workspace builds one reqwest, not two.
+reqwest = { version = "0.12", optional = true }
+tokio = { version = "1", features = ["macros", "rt", "net", "time"], optional = true }
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["macros", "rt", "net", "time"]}
-wiremock = "0.6.5"
+tokio = { version = "1", features = ["macros", "rt", "net", "time"] }
+wiremock = "0.6"
