@@ -1,9 +1,25 @@
+import type { ComponentProps } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import DockControl from "../../components/Video/DockControl";
 import LeaveSplitButton from "../../components/Video/LeaveSplitButton";
 import CameraOffAvatar from "../../components/Video/CameraOffAvatar";
+import DeviceSettingsDialog from "../../components/Video/DeviceSettingsDialog";
+
+// The real dialog's audio helpers import @sapphi-red/web-noise-suppressor, which needs AudioWorkletNode (not in jsdom).
+jest.mock("../../components/Utils/NoiseSuppression", () => ({ applyRnnoiseToStream: jest.fn() }));
+jest.mock("../../components/Utils/VoiceEnhancement", () => ({ applyVoiceEnhancementToStream: jest.fn() }));
+
+beforeEach(() => {
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: jest.fn().mockRejectedValue(new Error("no camera in jsdom")),
+      enumerateDevices: jest.fn().mockResolvedValue([]),
+    },
+  });
+});
 
 // The call bar's three presentational pieces. VideoConference itself is too heavy to mount in Jest
 // (WebRTC, signalling), so the behaviour that matters to a user is pinned here: a button shows its
@@ -43,46 +59,81 @@ describe("DockControl", () => {
 });
 
 describe("LeaveSplitButton", () => {
-  it("offers only Leave Call to someone who cannot end the session", async () => {
+  it("leaves in one click for someone who cannot end the session", async () => {
     const onLeave = jest.fn();
     render(<LeaveSplitButton onLeave={onLeave} />);
 
-    expect(screen.queryByRole("button", { name: "More ways to leave" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Leave call" }));
+    const leave = screen.getByRole("button", { name: "Leave call" });
+    expect(leave).not.toHaveAttribute("aria-haspopup");
+    await userEvent.click(leave);
     expect(onLeave).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps End session behind the menu so Leave Call cannot end it for everyone", async () => {
+  it("opens a menu for a host and does not leave or end the session on that click", async () => {
     const onLeave = jest.fn();
     const onEndSession = jest.fn();
     render(<LeaveSplitButton onLeave={onLeave} onEndSession={onEndSession} />);
 
+    const leave = screen.getByRole("button", { name: "Leave call" });
+    expect(leave).toHaveAttribute("aria-haspopup", "menu");
+    expect(leave).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("menuitem", { name: /end session for everyone/i })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Leave call" }));
-    expect(onLeave).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(leave);
+    expect(leave).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("menuitem", { name: /end session for everyone/i })).toBeInTheDocument();
+    expect(onLeave).not.toHaveBeenCalled();
     expect(onEndSession).not.toHaveBeenCalled();
   });
 
-  it("ends the session from the menu and closes it", async () => {
+  it("ends the session from the menu only", async () => {
+    const onLeave = jest.fn();
     const onEndSession = jest.fn();
-    render(<LeaveSplitButton onLeave={() => {}} onEndSession={onEndSession} />);
+    render(<LeaveSplitButton onLeave={onLeave} onEndSession={onEndSession} />);
 
-    const caret = screen.getByRole("button", { name: "More ways to leave" });
-    expect(caret).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(caret);
-    expect(caret).toHaveAttribute("aria-expanded", "true");
-
+    await userEvent.click(screen.getByRole("button", { name: "Leave call" }));
     await userEvent.click(screen.getByRole("menuitem", { name: /end session for everyone/i }));
     expect(onEndSession).toHaveBeenCalledTimes(1);
+    expect(onLeave).not.toHaveBeenCalled();
   });
 
-  it("leaves the call from the menu too", async () => {
+  it("leaves the call from the menu only", async () => {
     const onLeave = jest.fn();
-    render(<LeaveSplitButton onLeave={onLeave} onEndSession={() => {}} />);
+    const onEndSession = jest.fn();
+    render(<LeaveSplitButton onLeave={onLeave} onEndSession={onEndSession} />);
 
-    await userEvent.click(screen.getByRole("button", { name: "More ways to leave" }));
+    await userEvent.click(screen.getByRole("button", { name: "Leave call" }));
     await userEvent.click(screen.getByRole("menuitem", { name: /^leave call/i }));
     expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(onEndSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("DeviceSettingsDialog network section", () => {
+  const renderDialog = (network?: ComponentProps<typeof DeviceSettingsDialog>["network"]) =>
+    render(<DeviceSettingsDialog open onClose={() => {}} network={network} />);
+
+  it("shows the connection quality and a diagnostics switch that toggles the panel", async () => {
+    const onToggleDiag = jest.fn();
+    renderDialog({ label: "Connection: Good", color: "success.main", diagVisible: false, onToggleDiag });
+
+    expect(await screen.findByText("Network")).toBeInTheDocument();
+    expect(screen.getByText("Connection: Good")).toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: "Show connection diagnostics" });
+    expect(toggle).not.toBeChecked();
+    await userEvent.click(toggle);
+    expect(onToggleDiag).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the switch on when the panel is visible", async () => {
+    renderDialog({ label: "No remote peers", diagVisible: true, onToggleDiag: () => {} });
+    expect(await screen.findByRole("switch", { name: "Show connection diagnostics" })).toBeChecked();
+  });
+
+  it("has no network section outside a call", async () => {
+    renderDialog();
+    await screen.findByRole("dialog");
+    expect(screen.queryByRole("switch", { name: "Show connection diagnostics" })).not.toBeInTheDocument();
   });
 });
 
