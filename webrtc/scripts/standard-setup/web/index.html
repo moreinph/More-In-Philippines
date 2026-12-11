@@ -58,7 +58,7 @@ a { color: var(--accent-strong); text-underline-offset: 3px; }
 .rail li:not(:last-child)::after { content: ""; position: absolute; left: 11px; top: calc(50% + 12px); width: 2px; height: calc(100% - 24px); border-radius: 1px; background: var(--line); transition: background .4s var(--ease); }
 .rail li[data-state="done"]::after { background: var(--ink); }
 .progress-bar { flex: 1; max-width: 220px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
-.progress-bar span { display: block; width: 0; height: 100%; background: var(--accent); transition: width .4s var(--ease); }
+.progress-bar span { display: block; width: 100%; transform: scaleX(0); transform-origin: left; height: 100%; background: var(--accent); transition: transform .4s var(--ease); }
 .spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .note { margin: 0 0 20px; padding: 14px 16px; border-radius: 12px; background: var(--warn-bg); }
@@ -131,7 +131,7 @@ fieldset { border: 0; margin: 28px 0 22px; padding: 0; min-width: 0; }
 .chosen svg { width: 24px; height: 24px; color: var(--accent-strong); flex: none; }
 .chosen .change { margin-left: auto; min-height: 36px; }
 
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 0 22px; border-radius: 10px; border: 1px solid transparent; font: 600 1rem/1 var(--sans); text-decoration: none; cursor: pointer; transition: background .2s var(--ease), border-color .2s var(--ease), color .2s var(--ease); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; padding: 0 22px; border-radius: 10px; border: 1px solid transparent; font: 600 1rem/1 var(--sans); text-decoration: none; cursor: pointer; transition: background .2s var(--ease), border-color .2s var(--ease), color .2s var(--ease), transform .16s var(--ease); }
 .btn svg { width: 18px; height: 18px; }
 .primary { background: var(--accent); color: #fff; }
 .primary:hover { background: var(--accent-strong); }
@@ -250,6 +250,19 @@ li[data-status="stopped"] .mark { background: var(--bad); border-color: var(--ba
 @keyframes pop { from { opacity: 0; transform: scale(.4); } }
 #confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 10; }
 .alert { margin: 20px 0 0; padding: 14px 16px; border-radius: 12px; background: var(--bad-bg); border: 1px solid var(--bad-edge); color: var(--bad); }
+.btn:active:not(:disabled) { transform: scale(.97); }
+.rail .dot, .mark { transition: background-color .2s var(--ease), border-color .2s var(--ease), color .2s var(--ease); }
+.pill { transition: background-color .2s var(--ease), color .2s var(--ease); }
+ol.checks > li, .alert, .help, .stop, .error { transition: opacity .2s var(--ease), transform .2s var(--ease); }
+ol.checks > li { @starting-style { opacity: 0; transform: translateY(4px); } }
+.alert, .help, .stop, .error { @starting-style { opacity: 0; transform: translateY(-4px); } }
+li[data-status="ok"] .mark svg { transition: opacity .2s var(--ease), transform .25s var(--ease); @starting-style { opacity: 0; transform: scale(.6); } }
+.check-text, .check-warn { transition: opacity .2s var(--ease); @starting-style { opacity: 0; } }
+.combo-list { transform-origin: top; transition: opacity .18s var(--ease), transform .18s var(--ease); @starting-style { opacity: 0; transform: scale(.97); } }
+@media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled) { transform: none; }
+  ol.checks > li, .alert, .help, .stop, .error, li[data-status="ok"] .mark svg, .combo-list { @starting-style { transform: none; } }
+}
 </style>
 </head>
 <body>
@@ -651,7 +664,7 @@ function show(id) {
   $("#progress-wrap").hidden = at < 0;
   if (at >= 0) {
     $("#progress").textContent = "Step " + (at + 1) + " of " + RAIL.length + " · " + RAIL[at];
-    $("#progress-fill").style.width = (at + 1) / RAIL.length * 100 + "%";
+    $("#progress-fill").style.transform = "scaleX(" + (at + 1) / RAIL.length + ")";
   }
   fill();
   if (id === "keys") showKeys();
