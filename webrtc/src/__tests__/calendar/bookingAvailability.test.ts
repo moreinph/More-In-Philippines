@@ -92,6 +92,40 @@ describe('bookingAvailability', () => {
     });
   });
 
+  // A connected calendar's events keep their own times (FR-10, FR-11): they block every
+  // slot they touch, even when they don't line up with the 50-minute slots.
+  describe('blocks synced from a connected calendar', () => {
+    const external = (start: Date, end: Date): UnavailableSlot => ({
+      id: -42,
+      lawyer_id: 1,
+      client_id: null,
+      start_time: start.toISOString(),
+      end_time: end.toISOString(),
+      status: 'unavailable',
+      reason: null,
+    });
+
+    it('a 09:15 to 09:45 meeting blocks the 09:00 slot and no other', () => {
+      const slots = generateDayTimeSlots(DAY);
+      const meeting = [external(new Date(2026, 7, 10, 9, 15), new Date(2026, 7, 10, 9, 45))];
+      const blocked = slots.filter((s) => isSlotUnavailable(s.startTime, s.endTime, meeting));
+      expect(blocked.map((s) => s.startTime.getHours())).toEqual([9]);
+    });
+
+    it('a meeting ending exactly when a slot starts does not block it', () => {
+      const slots = generateDayTimeSlots(DAY);
+      const nine = slots.find((s) => s.startTime.getHours() === 9)!;
+      const before = [external(new Date(2026, 7, 10, 8, 50), new Date(2026, 7, 10, 9, 0))];
+      expect(isSlotUnavailable(nine.startTime, nine.endTime, before)).toBe(false);
+    });
+
+    it('an all-day event, which ends at the next midnight, blocks the whole day', () => {
+      const allDay = [external(new Date(2026, 7, 10, 0, 0), new Date(2026, 7, 11, 0, 0))];
+      expect(isDayCompletelyUnavailable(DAY, allDay, [])).toBe(true);
+      expect(getAvailableSlotsForDate(DAY, allDay, [], NOW)).toHaveLength(0);
+    });
+  });
+
   describe('isDayCompletelyUnavailable', () => {
     it('treats a public holiday as fully blocked', () => {
       expect(isDayCompletelyUnavailable(DAY, [], [HOLIDAY])).toBe(true);

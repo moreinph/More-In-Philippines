@@ -26,6 +26,9 @@ if [[ "$args" == *" --single-transaction "* ]]; then
   cat >>"$T/applied-sql"
   exit 0
 fi
+# Real `docker compose exec -T` forwards stdin into the container until EOF; draining stdin here
+# catches any loop in deploy-migrate.sh that reads filenames from stdin.
+cat >/dev/null
 if [[ "$args" == *"SELECT 1 FROM deploy_migrations WHERE filename = '"* ]]; then
   name=${args#*filename = \'}
   name=${name%%\'*}
@@ -44,7 +47,7 @@ make_server_dir() {
 }
 
 run_migrate() {
-  OUT=$(cd / && PATH="$T/bin:$PATH" T="$T" FAKE_APPLIED="${1:-}" bash "$T/srv/scripts/deploy-migrate.sh" 2>&1)
+  OUT=$(cd / && PATH="$T/bin:$PATH" T="$T" FAKE_APPLIED="${1:-}" bash "$T/srv/scripts/deploy-migrate.sh" </dev/null 2>&1)
   STATUS=$?
 }
 
@@ -61,6 +64,78 @@ test_skips_a_migration_already_recorded_and_records_the_new_one() {
   ! grep -q "SELECT 'one'" "$T/applied-sql" || fail "re-applied 001_one.sql" || return 1
   grep -q "INSERT INTO deploy_migrations (filename) VALUES ('002_two.sql')" "$T/applied-sql" ||
     fail "002_two.sql was not recorded"
+}
+
+test_applies_the_firms_migrations_after_ours() {
+  mkdir -p "$T/srv/db/migrations-local"
+  echo "SELECT 'firm_one';" >"$T/srv/db/migrations-local/001_x_intake.sql"
+  echo "SELECT 'firm_two';" >"$T/srv/db/migrations-local/002_x_audit.sql"
+  run_migrate ""
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  local l_two l_firm1 l_firm2
+  l_two=$(grep -n "SELECT 'two'" "$T/applied-sql" | head -n1 | cut -d: -f1)
+  l_firm1=$(grep -n "SELECT 'firm_one'" "$T/applied-sql" | head -n1 | cut -d: -f1)
+  l_firm2=$(grep -n "SELECT 'firm_two'" "$T/applied-sql" | head -n1 | cut -d: -f1)
+  [[ -n "$l_two" && -n "$l_firm1" && -n "$l_firm2" && $l_two -lt $l_firm1 && $l_firm1 -lt $l_firm2 ]] ||
+    fail "wrong order (two=$l_two firm1=$l_firm1 firm2=$l_firm2): $(cat "$T/applied-sql" 2>/dev/null)"
+}
+
+test_records_the_firms_migrations_as_local() {
+  mkdir -p "$T/srv/db/migrations-local"
+  echo "SELECT 'firm_one';" >"$T/srv/db/migrations-local/001_x_intake.sql"
+  run_migrate ""
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  grep -qF "==> applying local/001_x_intake.sql" <<<"$OUT" || fail "missing output line: $OUT" || return 1
+  grep -qF "INSERT INTO deploy_migrations (filename) VALUES ('local/001_x_intake.sql');" "$T/applied-sql" ||
+    fail "not recorded as local/: $(cat "$T/applied-sql" 2>/dev/null)"
+}
+
+test_skips_a_firm_migration_already_recorded() {
+  mkdir -p "$T/srv/db/migrations-local"
+  echo "SELECT 'firm_one';" >"$T/srv/db/migrations-local/001_x_intake.sql"
+  echo "SELECT 'firm_two';" >"$T/srv/db/migrations-local/002_x_audit.sql"
+  run_migrate $'001_one.sql\n002_two.sql\nlocal/001_x_intake.sql'
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  ! grep -q "SELECT 'firm_one'" "$T/applied-sql" || fail "re-applied local/001_x_intake.sql" || return 1
+  grep -q "SELECT 'firm_two'" "$T/applied-sql" || fail "did not apply local/002_x_audit.sql"
+}
+
+test_a_firm_file_named_like_ours_does_not_clash() {
+  mkdir -p "$T/srv/db/migrations-local"
+  echo "SELECT 'firm_same_name';" >"$T/srv/db/migrations-local/001_one.sql"
+  run_migrate "001_one.sql"
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  ! grep -q "SELECT 'one'" "$T/applied-sql" || fail "re-applied our 001_one.sql" || return 1
+  grep -q "SELECT 'firm_same_name'" "$T/applied-sql" || fail "skipped firm 001_one.sql" || return 1
+  grep -qF "INSERT INTO deploy_migrations (filename) VALUES ('local/001_one.sql');" "$T/applied-sql" ||
+    fail "firm 001_one.sql not recorded under local/"
+}
+
+test_runs_as_before_without_a_firm_folder() {
+  [[ ! -e "$T/srv/db/migrations-local" ]] || fail "unexpected migrations-local" || return 1
+  run_migrate ""
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  grep -qF "==> migrations up to date" <<<"$OUT" || fail "missing up-to-date message: $OUT" || return 1
+  ! grep -q "local/" "$T/applied-sql" || fail "applied unexpected local migration"
+}
+
+test_a_firm_folder_with_no_sql_files_is_fine() {
+  mkdir -p "$T/srv/db/migrations-local"
+  echo "Firm migrations live here." >"$T/srv/db/migrations-local/README.md"
+  run_migrate ""
+  [[ $STATUS -eq 0 ]] || fail "expected success with README only, got $STATUS: $OUT" || return 1
+  ! grep -q "Firm migrations live here" "$T/applied-sql" || fail "applied README.md"
+}
+
+test_ignores_files_that_are_not_sql() {
+  mkdir -p "$T/srv/db/migrations-local"
+  echo "SELECT 'firm_one';" >"$T/srv/db/migrations-local/001_x_intake.sql"
+  echo "not sql" >"$T/srv/db/migrations-local/README.md"
+  echo "backup" >"$T/srv/db/migrations-local/001_x_intake.sql.bak"
+  run_migrate ""
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  grep -q "SELECT 'firm_one'" "$T/applied-sql" || fail "did not apply 001_x_intake.sql" || return 1
+  ! grep -qE "not sql|backup" "$T/applied-sql" || fail "applied non-sql file: $(cat "$T/applied-sql")"
 }
 
 run_test() {

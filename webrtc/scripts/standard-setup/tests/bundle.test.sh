@@ -68,6 +68,48 @@ test_our_own_modes_are_unchanged() {
   ! grep -q 'standard-setup' "$T/list" || fail "production carries the Standard setup"
 }
 
+make_skeleton_repo() {
+  local r="$T/repo"
+  mkdir -p "$r/db/migrations" \
+    "$r/webrtc/coturn" "$r/webrtc/db" "$r/webrtc/scripts/standard-setup" \
+    "$r/webrtc/deploy/systemd" "$r/webrtc/deploy/ops-agent"
+  cp "$BUNDLER" "$r/webrtc/scripts/make-deploy-bundle.sh"
+  : >"$r/webrtc/docker-compose.deploy.yaml"
+  : >"$r/webrtc/coturn/turnserver.conf"
+  : >"$r/webrtc/db/prod-schema.sql"
+  : >"$r/webrtc/scripts/deploy-migrate.sh"
+  : >"$r/webrtc/scripts/deploy-roll.sh"
+  : >"$r/webrtc/scripts/backup-to-gcs.sh"
+  : >"$r/webrtc/scripts/standard-setup/install.sh"
+  : >"$r/webrtc/deploy/systemd/backup.timer"
+  : >"$r/webrtc/deploy/ops-agent/config.yaml"
+  echo "SELECT 1;" >"$r/db/migrations/001_one.sql"
+}
+
+test_ships_the_firms_migrations_when_present() {
+  make_skeleton_repo
+  mkdir -p "$T/repo/db/migrations-local"
+  echo "SELECT 2;" >"$T/repo/db/migrations-local/001_x_intake.sql"
+  local skel="$T/repo/webrtc/scripts/make-deploy-bundle.sh"
+
+  BUNDLER="$skel" make_bundle standard 1.2.0-firmc.1 registry.example.invalid/p/firm
+  [[ $STATUS -eq 0 ]] || fail "standard bundling failed ($STATUS): $OUT" || return 1
+  has db/migrations-local/001_x_intake.sql || fail "standard bundle missing migrations-local: $(cat "$T/list")" || return 1
+
+  BUNDLER="$skel" make_bundle production
+  [[ $STATUS -eq 0 ]] || fail "production bundling failed ($STATUS): $OUT" || return 1
+  has db/migrations-local/001_x_intake.sql || fail "production bundle missing migrations-local: $(cat "$T/list")"
+}
+
+test_bundles_as_before_without_a_firm_folder() {
+  make_skeleton_repo
+  local skel="$T/repo/webrtc/scripts/make-deploy-bundle.sh"
+  BUNDLER="$skel" make_bundle standard 1.2.0 registry.example.invalid/p/public
+  [[ $STATUS -eq 0 ]] || fail "bundling without migrations-local failed ($STATUS): $OUT" || return 1
+  has db/migrations/001_one.sql || fail "missing db/migrations/001_one.sql" || return 1
+  ! grep -q 'migrations-local' "$T/list" || fail "unexpected migrations-local in bundle"
+}
+
 run_test() {
   local name="$1"
   [[ -z "${FILTER:-}" || "$name" == *"$FILTER"* ]] || return 0

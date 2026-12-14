@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "paywall"]
+members = [".", "paywall", "calendar-sync"]
 resolver = "2"
 
 [package]
@@ -61,7 +61,10 @@ strsim = "0.11"
 urlencoding = "2.1"
 
 # The federation protocol every instance shares (the MoreInLaw-Kernel repo).
-moreinlaw-kernel = "0.6.0"
+moreinlaw-kernel = "0.7.0"
+# Reads a lawyer's connected calendar link into busy blocks (workspace member; no database code,
+# services/external_calendar.rs supplies the storage and the schedule).
+calendar-sync = { path = "calendar-sync" }
 nostr = "0.33.0"
 # Relay client for server-side badge publishing (Host-authored kind-10777 events).
 nostr-sdk = "0.33.0"

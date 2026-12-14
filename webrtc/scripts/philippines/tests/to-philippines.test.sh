@@ -98,17 +98,9 @@ t_the_copy_is_stripped_and_checked() {
   grep -q "^check " "$T/calls" || fail "check-ph not run"
 }
 
-t_the_copy_has_no_migrations() {
+t_the_copy_keeps_the_migrations() {
   restart || return
-  [[ -z "$(git -C "$T/ph.git" ls-tree main db/migrations)" ]] || fail "db/migrations was sent"
-}
-
-# prod-schema.sql is built by replaying db/migrations, so they may go only after it.
-t_prod_schema_is_built_before_migrations_go() {
-  printf '#!/usr/bin/env bash\n[[ -d db/migrations ]] && echo "regen with migrations" >>"$T/calls"\nexit 0\n' >"$T/fake-regen"
-  chmod +x "$T/fake-regen"
-  PH_REGEN_CMD="$T/fake-regen" restart || return
-  grep -q "^regen with migrations" "$T/calls" || fail "regenerated without db/migrations"
+  [[ -n "$(git -C "$T/ph.git" ls-tree main db/migrations/001_first.sql)" ]] || fail "db/migrations was dropped"
 }
 
 t_the_commit_is_the_team_npubs() {
@@ -135,6 +127,90 @@ t_a_release_names_its_tag() {
   ph --push v1.2.3 || { fail "$(cat "$T/out")"; return; }
   git -C "$T/ph.git" log -1 --format=%s main | grep -q "v1.2.3" \
     || fail "subject: $(git -C "$T/ph.git" log -1 --format=%s main)"
+}
+
+t_a_release_tag_is_pushed_on_the_ph_commit() {
+  restart || return
+  local src
+  src=$(team_commit)
+  git -C "$T/team" tag -a v1.2.3 -m "MoreInLaw 1.2.3" && git -C "$T/team" push -q "$T/team.git" v1.2.3
+  ph --push v1.2.3 || { fail "$(cat "$T/out")"; return; }
+  local tag_oid tag_type
+  tag_oid=$(git -C "$T/ph.git" rev-parse -q --verify refs/tags/v1.2.3) || { fail "v1.2.3 not pushed to PH"; return; }
+  tag_type=$(git -C "$T/ph.git" cat-file -t refs/tags/v1.2.3)
+  [[ "$tag_type" == "commit" ]] || { fail "expected lightweight tag (commit), got $tag_type"; return; }
+  [[ "$tag_oid" == "$(ph_main)" ]] || { fail "tag points at $tag_oid instead of PH main $(ph_main)"; return; }
+  [[ "$tag_oid" != "$src" ]] || fail "tag points at unstripped team commit $src"
+}
+
+t_an_untagged_rev_pushes_no_tag() {
+  restart || return
+  team_commit >/dev/null
+  ph --push main || { fail "$(cat "$T/out")"; return; }
+  [[ -z "$(git -C "$T/ph.git" tag)" ]] || fail "pushed unexpected tags: $(git -C "$T/ph.git" tag)"
+}
+
+t_a_test_tag_on_the_same_commit_is_not_pushed() {
+  restart || return
+  team_commit >/dev/null
+  git -C "$T/team" tag -a test-v1.2.3 -m "test" && git -C "$T/team" push -q "$T/team.git" test-v1.2.3
+  ph --push main || { fail "$(cat "$T/out")"; return; }
+  [[ -z "$(git -C "$T/ph.git" tag)" ]] || { fail "pushed test tag: $(git -C "$T/ph.git" tag)"; return; }
+
+  team_commit >/dev/null
+  git -C "$T/team" tag -a test-v1.2.4 -m "test"
+  git -C "$T/team" tag -a v1.2.4 -m "MoreInLaw 1.2.4"
+  git -C "$T/team" push -q "$T/team.git" test-v1.2.4 v1.2.4
+  ph --push v1.2.4 || { fail "$(cat "$T/out")"; return; }
+  [[ "$(git -C "$T/ph.git" tag)" == "v1.2.4" ]] || fail "tags on PH: $(git -C "$T/ph.git" tag)"
+}
+
+t_a_missing_tag_is_pushed_when_main_already_has_the_release() {
+  restart || return
+  team_commit >/dev/null
+  ph --push main || { fail "$(cat "$T/out")"; return; }
+  local ph_at
+  ph_at=$(ph_main)
+  git -C "$T/team" tag -a v1.2.3 -m "MoreInLaw 1.2.3" && git -C "$T/team" push -q "$T/team.git" v1.2.3
+
+  ph v1.2.3 || { fail "dry run failed: $(cat "$T/out")"; return; }
+  [[ -z "$(git -C "$T/ph.git" tag)" ]] || { fail "pushed tag without --push"; return; }
+
+  ph --push v1.2.3 || { fail "$(cat "$T/out")"; return; }
+  [[ "$(ph_main)" == "$ph_at" ]] || { fail "main moved during tag backfill"; return; }
+  [[ "$(git -C "$T/ph.git" rev-parse refs/tags/v1.2.3)" == "$ph_at" ]] ||
+    fail "tag does not point at $ph_at"
+}
+
+t_a_missing_tag_backfill_tags_its_own_ph_commit_not_newer_main() {
+  restart || return
+  local c1
+  c1=$(team_commit)
+  ph --push main || { fail "$(cat "$T/out")"; return; }
+  local p1
+  p1=$(ph_main)
+  team_commit >/dev/null
+  ph --push main || { fail "$(cat "$T/out")"; return; }
+  local p2
+  p2=$(ph_main)
+
+  git -C "$T/team" tag -a v1.2.3 -m "MoreInLaw 1.2.3" "$c1" && git -C "$T/team" push -q "$T/team.git" v1.2.3
+  ph --push v1.2.3 || { fail "$(cat "$T/out")"; return; }
+  [[ "$(ph_main)" == "$p2" ]] || { fail "main moved"; return; }
+  [[ "$(git -C "$T/ph.git" rev-parse refs/tags/v1.2.3)" == "$p1" ]] ||
+    fail "backfilled v1.2.3 onto $(git -C "$T/ph.git" rev-parse refs/tags/v1.2.3) instead of $p1 (main is $p2)"
+}
+
+t_a_tag_ph_already_has_is_left_alone() {
+  restart || return
+  local p0
+  p0=$(ph_main)
+  git -C "$T/ph.git" update-ref refs/tags/v1.2.3 "$p0"
+  team_commit >/dev/null
+  git -C "$T/team" tag -a v1.2.3 -m "MoreInLaw 1.2.3" && git -C "$T/team" push -q "$T/team.git" v1.2.3
+  ph --push v1.2.3 || { fail "$(cat "$T/out")"; return; }
+  [[ "$(git -C "$T/ph.git" rev-parse refs/tags/v1.2.3)" == "$p0" ]] ||
+    fail "moved existing PH tag v1.2.3 from $p0"
 }
 
 t_a_release_already_sent_changes_nothing() {

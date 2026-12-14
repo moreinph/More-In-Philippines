@@ -147,7 +147,9 @@ More-In-Philippines is the copy of MoreInLaw that organizations fork to run thei
 MoreInLaw without the maintainer-only parts (`philippines/strip/`). Each release reaches it by
 itself: on serverlan, `ph-sync.timer` runs `philippines/auto-to-philippines.sh` every 15 minutes,
 which sends the newest `v*` tag through that release's own `philippines/to-philippines.sh`. Its
-commit is a merge of More-In-Philippines' `main` and the release, so a fork merges each release
+commit is a merge of More-In-Philippines' `main` and the release, keeps `db/migrations` (with
+maintainer-only migrations stubbed so `update.sh` upgrades existing fork databases), and pushes a
+lightweight `v*` release tag on the More-In-Philippines commit so forks can merge each release tag
 without force. Check what it did with `journalctl -u ph-sync`.
 
 When a release fails with "refresh strip/online-to-ph.patch", the release changed a stripped

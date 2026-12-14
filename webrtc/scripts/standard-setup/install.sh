@@ -485,7 +485,7 @@ start_app() {
     plain "The web server's last certificate messages:"
     dc logs --tail 300 web 2>/dev/null | grep -iE 'acme|certificate|challenge' | tail -n 15 || true
     stop "MoreInLaw did not come up" \
-      "open TCP 80 and 443 in your provider's firewall (the HTTPS certificate needs them)" \
+      "open TCP 80 and 443 in your provider's firewall (the HTTPS certificate needs them), or for a private registry, sign this server in as root (sudo docker login ...)" \
       "your provider's firewall page" "$RUN_AGAIN"
   fi
   ok "MoreInLaw $version is up over HTTPS"

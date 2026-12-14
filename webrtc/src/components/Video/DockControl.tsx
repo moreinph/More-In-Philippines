@@ -1,6 +1,6 @@
 // A call-bar button with the icon above a short word such as Mute or Share, with no box around it: red when off, bright with a small bar when on.
 // On a phone it shrinks to a round icon with no word. This runs when the user is in a call and
-// reaches for mute, camera, share, record, hand, chat, settings or network. If a button reads
+// reaches for mute, camera, share, record, hand, chat, settings or leave. If a button reads
 // wrong, they may think their mic or camera is in the opposite state.
 import React from "react";
 import { Badge, Box, ButtonBase, IconButton, Tooltip, Typography } from "@mui/material";
@@ -23,6 +23,9 @@ interface DockControlProps {
   statusColor?: string;
   /** The phone bar: round icon, no word. */
   compact?: boolean;
+  /** For a button that opens a menu; `expanded` tracks whether it is open. */
+  hasMenu?: boolean;
+  expanded?: boolean;
 }
 
 // Keys are theme tokens, so both colour modes follow the theme rather than a literal.
@@ -46,7 +49,7 @@ const COMPACT_TONES: Record<DockTone, { color: string; bgcolor: string }> = {
 };
 
 const DockControl: React.FC<DockControlProps> = ({
-  label, icon, onClick, tone = "neutral", pressed, ariaLabel, tooltip, badge, statusColor, compact,
+  label, icon, onClick, tone = "neutral", pressed, ariaLabel, tooltip, badge, statusColor, compact, hasMenu, expanded,
 }) => {
   const name = ariaLabel ?? label;
   const withBadge = badge ? (
@@ -65,6 +68,8 @@ const DockControl: React.FC<DockControlProps> = ({
           size="medium"
           aria-label={name}
           aria-pressed={pressed}
+          aria-haspopup={hasMenu ? "menu" : undefined}
+          aria-expanded={hasMenu ? expanded : undefined}
           sx={{ color: t.color, bgcolor: t.bgcolor, p: 1.5, "&:hover": { bgcolor: t.bgcolor, filter: "brightness(1.1)" }, ...pulse }}
         >
           {withBadge}
@@ -80,6 +85,8 @@ const DockControl: React.FC<DockControlProps> = ({
         onClick={onClick}
         aria-label={name}
         aria-pressed={pressed}
+        aria-haspopup={hasMenu ? "menu" : undefined}
+        aria-expanded={hasMenu ? expanded : undefined}
         focusRipple
         sx={(theme) => ({
           display: "grid", justifyItems: "center", gap: 0.5, width: 60, borderRadius: "14px", pt: 0.5, pb: 1,

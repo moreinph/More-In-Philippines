@@ -1,3 +1,7 @@
+// Writes the sentence under each bell entry, such as a refund, a consultation start or a new version.
+// Missing details give plainer wording.
+// This runs when the user opens the bell. They would report a vague sentence or a wrong name.
+
 import { Box, Typography } from '@mui/material';
 import { NotificationItem, parseNotificationBody } from '../Utils/notificationsApi';
 import { READY_WINDOW_MS } from './consultationCardTime';
@@ -280,6 +284,15 @@ export default function NotificationBody({ n }: { n: NotificationItem }) {
               ? 'Your account was moved to your new key. Your history is kept and the old key stays refused.'
               : 'Your lost-key report was reviewed and the key stays marked as lost. Verify with a new key to continue.'}
         </Caption>
+      );
+
+    case 'release_available':
+      return (
+        <Box>
+          <Caption>
+            {`MoreInLaw ${parsed.version ?? 'has a new version'} is available. This server runs ${parsed.running ?? 'an older version'}. See the Updates tab.`}
+          </Caption>
+        </Box>
       );
 
     default:

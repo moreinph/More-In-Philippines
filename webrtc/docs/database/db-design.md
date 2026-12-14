@@ -1,7 +1,7 @@
 # Database structure
 
 The PostgreSQL schema as it stands, table by table. Last checked against the database on
-2026-12-09, after `db/migrations/145_lawyer_bridge.sql` (143 included).
+2026-12-10, after `db/migrations/146_audit_logs_firm_categories.sql` (143 checked on 2026-12-09).
 
 The source of truth is `webrtc/db/schema.sql` with every `db/migrations/*.sql` replayed on top, in
 the order `webrtc/scripts/deploy-migrate.sh` uses (`sort -V`). To re-check this document after a
@@ -1153,6 +1153,74 @@ into the shared Y.js editor by the in-session document picker.
 > never moves it — the attorney portal's expiry countdown reads this to show which approved
 > forms still need saving before the retention sweep clears `form_data`.
 
+## **`calendar_sources`** - a lawyer's existing calendar, connected by link
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| id | bigint | NOT NULL | nextval(seq) |
+| lawyer_id | integer | NOT NULL | |
+| label | text | NOT NULL | 'Calendar' |
+| kind | text | NOT NULL | 'ics' |
+| url_enc | bytea | NOT NULL | |
+| fallback_tz | text | NOT NULL | 'UTC' |
+| detail_level | text | NOT NULL | 'busy' |
+| enabled | boolean | NOT NULL | true |
+| etag | text | | |
+| last_modified | text | | |
+| last_attempt_at | timestamptz | | |
+| last_ok_at | timestamptz | | |
+| last_full_at | timestamptz | | |
+| last_error | text | | |
+| created_at | timestamptz | NOT NULL | now() |
+
+- PRIMARY KEY (id);
+- FOREIGN KEY (lawyer_id) → lawyer_profiles(user_id) ON DELETE CASCADE
+- CHECK `calendar_sources_kind_check`: kind = 'ics'
+- CHECK `calendar_sources_detail_check`: detail_level is 'busy' or 'full'
+- CHECK `calendar_sources_label_check`: label is 1 to 60 characters
+- CHECK `calendar_sources_error_check`: last_error is NULL or one of unreachable, http, invalid, too_large, unsafe_url, storage, config
+- INDEX `ix_calendar_sources_lawyer` on (lawyer_id)
+- INDEX `ix_calendar_sources_due` on (last_attempt_at NULLS FIRST) WHERE enabled
+
+> Note: a lawyer pastes the ICS link of the calendar they already keep (Google Calendar, Outlook,
+> the firm's website) and the calendar-sync worker reads it every few minutes into
+> `external_blocks`. The link is a secret (Google's "secret address" works without a login), so
+> `url_enc` holds it as `nonce || AES-256-GCM` under `CHAT_ENCRYPTION_KEY`, like the other
+> per-lawyer secrets; the API shows only its host, and logs never carry it. `detail_level` 'busy'
+> keeps start and end only; 'full' also keeps title and meeting link. `etag` and `last_modified`
+> let the next fetch ask "changed?" and get a cheap 304. `last_ok_at` is the last run that
+> succeeded, and it is what a "last synced" warning is computed from; a failing source keeps its
+> last good blocks and records a short `last_error` code, never text from the source.
+> `last_attempt_at` is set when the worker claims a source, which is also how two replicas avoid
+> fetching the same one.
+
+## **`external_blocks`** - busy time read from a lawyer's calendar source
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| id | bigint | NOT NULL | nextval(seq) |
+| source_id | bigint | NOT NULL | |
+| external_id | text | NOT NULL | |
+| start_time | timestamptz | NOT NULL | |
+| end_time | timestamptz | NOT NULL | |
+| all_day | boolean | NOT NULL | false |
+| tentative | boolean | NOT NULL | false |
+| title | text | | |
+| link | text | | |
+
+- PRIMARY KEY (id);
+- FOREIGN KEY (source_id) → calendar_sources(id) ON DELETE CASCADE
+- UNIQUE `external_blocks_source_external_key` (source_id, external_id)
+- CHECK `external_blocks_window_check`: end_time > start_time
+- INDEX `ix_external_blocks_window` on (source_id, end_time)
+
+> Note: one row per event, or per occurrence of a repeating event, in the lawyer's own calendar.
+> `external_id` is the source's id (the ICS UID, plus the occurrence's start for one repeat), so
+> a moved event updates its row and a deleted or cancelled one is removed; cancelled events
+> never get a row. `end_time` is exclusive, so an event ending at 10:00 doesn't block a slot
+> starting at 10:00. The calendar endpoints return these rows with a negative `id`, so they can
+> never collide with a `calendar_events` or `lawyer_time_slots` id. `title` and `link` are filled
+> only when the source's `detail_level` is 'full', and only the lawyer's own calendar returns
+> them; the public booking page gets times only.
+
 # Host-specific action tables
 ## **`affidavit_screening_submissions`** — lawyer verification submissions (affidavit, ID card, selfie), reviewed by the Host or a paralegal.
 
@@ -1265,7 +1333,7 @@ backend authorization source.
 | details | jsonb | | |
 
 - PRIMARY KEY (id)
-- CHECK: category IN ('auth','account_admin','ticket','sla','badge','session','attachment','other')
+- CHECK: category IN ('auth','account_admin','ticket','sla','badge','session','attachment','other') OR category ~ '^x_[a-z0-9_]+$'
 - CHECK: severity IN ('debug','info','warning','error','critical')
 - FOREIGN KEY (actor_user_id) → users(id) ON DELETE SET NULL
 - INDEX on (category); INDEX on (severity); INDEX on (occurred_at)
@@ -1274,7 +1342,8 @@ backend authorization source.
   event_type IN ('badge.requested','badge.request_approved','badge.request_rejected')
 
 > Note: writes are fire-and-forget, so a `category` missing from the CHECK silently drops the
-> event. Any migration that widens the list must write the full union of every category in use.
+> event. Any migration that widens the list must write the full union of every category in use plus
+> the `x_` firm-category arm (`^x_[a-z0-9_]+$`, up to 20 chars).
 
 ## **`account_badges`** — server-authoritative badge record (all vouched-for roles) + JPEG.
 

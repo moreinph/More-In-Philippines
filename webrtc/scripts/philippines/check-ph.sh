@@ -30,7 +30,8 @@ while IFS= read -r path; do
   [[ ! -e "$path" ]] || bad "$path should have been deleted"
 done < "$(dirname "${BASH_SOURCE[0]}")/strip/delete.txt"
 
-[[ ! -e db/migrations ]] || bad "db/migrations is here: forks start from webrtc/db/prod-schema.sql"
+[[ -d db/migrations ]] && compgen -G 'db/migrations/*.sql' >/dev/null \
+  || bad "db/migrations is missing or empty: forks need migrations so update.sh upgrades existing databases"
 
 for table in host_organizations app_download_links; do
   grep -qE "CREATE TABLE (IF NOT EXISTS )?public\.$table\b" webrtc/db/schema.sql webrtc/db/dump.sql \

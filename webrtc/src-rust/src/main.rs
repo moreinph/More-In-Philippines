@@ -40,7 +40,9 @@ use crate::components::authentication::paralegal_auth::verify_paralegal_login;
 use crate::components::authentication::super_admin_auth::{
     require_super_admin_role, verify_super_admin_login,
 };
-use crate::components::authentication::tab_guard::{require_tab_lawyers, require_tab_schedule};
+use crate::components::authentication::tab_guard::{
+    require_tab_lawyers, require_tab_schedule, require_tab_updates,
+};
 use crate::components::authentication::unified_auth::verify_unified_login;
 use crate::components::services::message_crypto::{self, ChatKey};
 use crate::components::services::probono_code::CodeKey;
@@ -153,12 +155,14 @@ use crate::components::api::host_registry::{
     reverify_host_organization, suspend_host_organization, sync_host_registry,
 };
 use crate::components::api::org_federation as org_federation_api;
+use crate::components::api::release_updates::get_updates;
 use crate::components::services::affidavit_evidence_retention::start_affidavit_evidence_retention_worker;
 use crate::components::services::approval_cache::ApprovalCache;
 use crate::components::services::attachment_lifecycle::start_attachment_lifecycle_worker;
 use crate::components::services::booking_reminder::start_booking_reminder_worker;
 use crate::components::services::bug_log;
 use crate::components::services::challenge_sweeper::start_challenge_sweeper;
+use crate::components::services::external_calendar::start_external_calendar_worker;
 use crate::components::services::host_registration::{
     publish_on_start, publish_registration_at_start,
 };
@@ -170,6 +174,7 @@ use crate::components::services::nostr_badge_outbox::start_nostr_badge_outbox_wo
 use crate::components::services::nostr_keys::maintainer_secret_state;
 use crate::components::services::nostr_roster::start_roster_debounce_worker;
 use crate::components::services::org_federation::start_federation_worker;
+use crate::components::services::release_check::start_release_check_worker;
 use crate::components::services::screening_retention::start_screening_retention_worker;
 use crate::components::services::session_document_lifecycle::start_session_document_lifecycle_worker;
 use crate::components::services::status_monitor::start_status_monitor;
@@ -439,6 +444,11 @@ async fn main() -> std::io::Result<()> {
     start_session_document_lifecycle_worker(pool.clone());
     // Hour-before reminders for both parties to a booking.
     start_booking_reminder_worker(pool.clone());
+    // Reads each lawyer's connected calendar links into busy blocks (external_blocks). Always on:
+    // with no sources it is one cheap query a minute.
+    start_external_calendar_worker(pool.clone());
+    // Tells the Host a newer release exists; only a firm's own server on a release build runs it.
+    start_release_check_worker(pool.clone());
     // These two destroy data irreversibly, so each is opt-in (`*_ENABLED=true`) and logs
     // that it is off otherwise.
     start_screening_retention_worker(pool.clone());
@@ -696,6 +706,7 @@ async fn main() -> std::io::Result<()> {
                     .configure(crate::components::api::turn::configure)
                     .configure(crate::components::api::lawyer_verification::configure)
                     .configure(crate::components::api::profile_display_name::configure)
+                    .configure(crate::components::api::calendar_sources::configure)
                     .configure(crate::components::api::profile_practice_details::configure)
                     .configure(crate::components::api::account_sessions::configure)
                     // Client-reported room activity (recording + document actions). Bearer
@@ -1001,6 +1012,13 @@ async fn main() -> std::io::Result<()> {
                             .wrap(from_fn(require_super_admin_role))
                             .wrap(from_fn(bearer_auth_middleware))
                             .route("", web::put().to(update_host_branding)),
+                    )
+                    // Release check snapshot for the Host's Updates tab, gated like `/host/lawyers`.
+                    .service(
+                        web::scope("/host/updates")
+                            .wrap(from_fn(require_tab_updates))
+                            .wrap(from_fn(bearer_auth_middleware))
+                            .route("", web::get().to(get_updates)),
                     )
                     .service(
                         web::resource("/host_branding").route(web::get().to(get_host_branding)),

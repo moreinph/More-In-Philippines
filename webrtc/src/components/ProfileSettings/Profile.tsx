@@ -15,6 +15,7 @@ import RouterIcon from "@mui/icons-material/Router";
 import WalletIcon from "@mui/icons-material/Wallet";
 import DescriptionIcon from "@mui/icons-material/Description";
 import MilitaryTechIcon from "@mui/icons-material/MilitaryTech";
+import EventAvailableIcon from "@mui/icons-material/EventAvailable";
 
 import { convertToHex, fetchMetadata, sanitizeBio } from "../Utils/NostrUtilsGlobal";
 import VerifiedBadge from "../Utils/VerifiedBadge";
@@ -26,6 +27,7 @@ import NostrSettings from "./components/NostrSettings";
 import WalletSettings from "./components/Wallet";
 import AffidavitStatus from "./components/AffidavitStatus";
 import ProfileBadge from "./components/ProfileBadge";
+import CalendarSourcesCard from "./components/CalendarSourcesCard";
 
 const defaultBannerPic = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTK1t1LCBqSBTxyrVY0xy_7fXXi9Sn1GdaSJQ&s";
 const defaultProfilePic = "https://www.pngall.com/wp-content/uploads/5/Profile-Male-PNG.png";
@@ -38,6 +40,7 @@ const TAB_TITLES: Record<number, string> = {
     2: "Wallet",
     3: "Badge",
     5: "Verification",
+    6: "Calendars",
 };
 
 /** Profile page: hero identity card + tabbed settings panels. */
@@ -229,6 +232,9 @@ function Profile() {
                         {(isLawyer || needsVerification) && (
                             <Tab value={5} icon={<DescriptionIcon />} iconPosition="start" label="Verification" sx={tabSx} />
                         )}
+                        {isLawyer && (
+                            <Tab value={6} icon={<EventAvailableIcon />} iconPosition="start" label="Calendars" sx={tabSx} />
+                        )}
                     </Tabs>
 
                     <Box sx={{ p: { xs: 3, sm: 4 } }}>
@@ -283,6 +289,7 @@ function Profile() {
                         {activeTab === 5 && (isLawyer || needsVerification) && (
                             <AffidavitStatus npub={npub} />
                         )}
+                        {activeTab === 6 && isLawyer && <CalendarSourcesCard />}
                     </Box>
                 </Box>
             </Box>

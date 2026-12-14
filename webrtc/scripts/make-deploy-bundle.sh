@@ -57,7 +57,10 @@ else
   excludes=()
 fi
 
-# webrtc/* lands at the bundle's top level; the root db/migrations lands at db/migrations, which
-# is where deploy-migrate.sh reads it from on the VM.
-tar czf "$OUT" "${excludes[@]}" -C webrtc "${files[@]}" -C .. db/migrations "${extra[@]}"
+migrations=(db/migrations)
+[ -d db/migrations-local ] && migrations+=(db/migrations-local)
+
+# webrtc/* lands at the bundle's top level; the root db/migrations (and db/migrations-local, when
+# a firm fork has one) land under db/, which is where deploy-migrate.sh reads them on the VM.
+tar czf "$OUT" "${excludes[@]}" -C webrtc "${files[@]}" -C .. "${migrations[@]}" "${extra[@]}"
 echo "==> $OUT ($MODE, $(du -h "$OUT" | cut -f1))"

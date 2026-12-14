@@ -42,7 +42,7 @@ lay_out_release() {
   mkdir -p "$2/scripts/standard-setup/systemd"
   cp "$SETUP"/update.sh "$SETUP"/lib.sh "$SETUP"/settings.list "$2/scripts/standard-setup/"
   cp "$SETUP"/systemd/* "$2/scripts/standard-setup/systemd/"
-  printf 'echo "deploy-roll %s $*" >>"$T/calls"\nexit "${FAKE_ROLL_EXIT:-0}"\n' "$1" >"$2/scripts/deploy-roll.sh"
+  printf 'echo "deploy-roll %s $*" >>"$T/calls"\n[[ -z "${FAKE_ROLL_SAY:-}" ]] || echo "$FAKE_ROLL_SAY"\nexit "${FAKE_ROLL_EXIT:-0}"\n' "$1" >"$2/scripts/deploy-roll.sh"
   echo "compose of $1" >"$2/docker-compose.deploy.yaml"
   echo "$1" >"$2/VERSION"
   echo "$REG" >"$2/REGISTRY"
@@ -132,6 +132,7 @@ test_a_release_that_cannot_be_downloaded_changes_nothing() {
   run_update 1.3.0
   [[ $STATUS -ne 0 ]] || fail "went on without the release" || return 1
   grep -q 'v1.3.0' <<<"$OUT" || fail "$OUT" || return 1
+  grep -qi 'private' <<<"$OUT" && grep -qi 'sign' <<<"$OUT" || fail "no hint about private registry sign-in: $OUT" || return 1
   ! called '^deploy-roll' || fail "rolled"
 }
 
@@ -152,6 +153,149 @@ test_refuses_without_root_or_an_installed_server() {
   run_update 1.3.0
   [[ $STATUS -ne 0 ]] || fail "ran with no .env.deploy" || return 1
   grep -q install.sh <<<"$OUT" || fail "$OUT"
+}
+
+test_steps_are_numbered_out_of_four() {
+  make_new_release v1.3.0
+  run_update 1.3.0
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  local n label
+  for n in "1 Download" "2 Settings" "3 Files" "4 Restart"; do
+    read -r n label <<<"$n"
+    grep -q "\[$n/4\] $label" <<<"$OUT" || fail "no step $n/4 $label: $OUT" || return 1
+  done
+  grep -q 'v1.3.0 (you run v1.2.0)' <<<"$OUT" || fail "download step does not say old and new: $OUT"
+}
+
+test_a_missing_setting_stops_with_fix_and_then() {
+  make_new_release v1.3.0 "NEW_ASKED_SETTING|ask|the firm's tax number"
+  run_update 1.3.0
+  [[ $STATUS -ne 0 ]] || fail "updated without the new setting" || return 1
+  grep -q 'STOPPED' <<<"$OUT" && grep -q 'Fix:' <<<"$OUT" && grep -q 'Then:' <<<"$OUT" || fail "no stop box: $OUT" || return 1
+  grep -q 'Nothing was changed' <<<"$OUT" || fail "does not say nothing changed: $OUT" || return 1
+  grep -q 'NEW_ASKED_SETTING: the firm' <<<"$OUT" || fail "key and note not on one line: $OUT"
+}
+
+test_the_feed_reports_each_step_and_ok() {
+  make_new_release v1.3.0
+  ENVS=(MIL_EVENT_FD=9)
+  run_update 1.3.0 9>"$T/feed"
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  [[ "$(grep -c '^step' "$T/feed")" == 4 ]] || fail "expected 4 step events: $(cat "$T/feed")" || return 1
+  [[ "$(cut -f1,2,3 "$T/feed" | grep '^step' | tr '\t\n' ' ')" == "step 1 Download step 2 Settings step 3 Files step 4 Restart " ]] ||
+    fail "steps not in order: $(cat "$T/feed")" || return 1
+  [[ "$(grep -c '^ok' "$T/feed")" == 4 ]] || fail "expected an ok per step: $(cat "$T/feed")" || return 1
+  grep -q $'^ok\tnow running v1.3.0' "$T/feed" || fail "last ok does not name the version: $(cat "$T/feed")"
+}
+
+test_new_secrets_offer_the_settings_file() {
+  make_new_release v1.3.0 "NEW_FEATURE_KEY|generate|a new secret"
+  ENVS=(MIL_EVENT_FD=9)
+  run_update 1.3.0 9>"$T/feed"
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  grep -q $'^settings\t'"$T/srv/.env.deploy"'$' "$T/feed" || fail "no settings event: $(cat "$T/feed")" || return 1
+  grep -q $'^warn\t.*copy' "$T/feed" || fail "no warning to save a new copy: $(cat "$T/feed")"
+}
+
+test_a_failed_roll_shows_its_last_lines() {
+  make_new_release v1.3.0
+  ENVS=(FAKE_ROLL_EXIT=1 "FAKE_ROLL_SAY=health check failed: backend did not answer")
+  run_update 1.3.0
+  [[ $STATUS -ne 0 ]] || fail "reported success after a failed roll" || return 1
+  grep -q 'health check failed: backend did not answer' <<<"$OUT" || fail "the roll's last lines are not shown: $OUT" || return 1
+  grep -q 'STOPPED' <<<"$OUT" || fail "no stop box: $OUT"
+}
+
+test_a_successful_roll_keeps_its_output_out_of_the_screen() {
+  make_new_release v1.3.0
+  ENVS=("FAKE_ROLL_SAY=pulling every layer")
+  run_update 1.3.0
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  ! grep -q 'pulling every layer' <<<"$OUT" || fail "roll output leaked into the steps"
+}
+
+test_already_on_the_target_changes_nothing() {
+  make_new_release v1.2.0
+  run_update 1.2.0
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  grep -q 'already on v1.2.0' <<<"$OUT" || fail "did not say so: $OUT" || return 1
+  ! called '^deploy-roll' || fail "rolled anyway"
+}
+
+test_web_without_python_carries_on_in_the_terminal() {
+  make_new_release v1.3.0
+  ENVS=(MIL_PYTHON=/nonexistent/python3)
+  run_update --web 1.3.0
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  grep -q 'terminal' <<<"$OUT" || fail "no note that it carries on in the terminal: $OUT" || return 1
+  called '^deploy-roll v1.3.0' || fail "did not update"
+}
+
+# $1: the registry's answer to tags/list; "fail" makes curl fail. Records its URL in $T/calls.
+fake_registry() {
+  printf '#!/usr/bin/env bash\necho "curl $*" >>"$T/calls"\n[[ "$FAKE_TAGS" != fail ]] || exit 22\necho "$FAKE_TAGS"\n' >"$T/bin/curl"
+  printf '#!/usr/bin/env bash\necho "python $*" >>"$T/calls"\n' >"$T/bin/fakepy"
+  chmod +x "$T/bin/curl" "$T/bin/fakepy"
+  mkdir -p "$T/srv/scripts/standard-setup/web"
+  : >"$T/srv/scripts/standard-setup/web/setup_web.py"
+  ENVS=("FAKE_TAGS=$1" "MIL_PYTHON=$T/bin/fakepy")
+}
+
+test_web_resolves_latest_to_the_highest_stable_tag() {
+  fake_registry '{"name":"p/public/setup","tags":["latest","v0.0.0-standard-test.1","v0.9.9","v0.9.16","v0.10.0-rc.1","v0.9.2"]}'
+  run_update --web
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  called "curl .*https://registry.example.invalid/v2/p/public/setup/tags/list" || fail "did not ask the registry: $(calls)" || return 1
+  called '^python .*--target v0.9.16$' || fail "the page was not given v0.9.16: $(calls)"
+}
+
+test_web_keeps_latest_when_the_registry_cannot_be_read() {
+  fake_registry fail
+  run_update --web
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  called '^python .*--target latest$' || fail "did not keep latest: $(calls)" || return 1
+  fake_registry '{"tags":["latest","v0.0.0-standard-test.1"]}'
+  run_update --web
+  called '^python .*--target latest$' || fail "did not keep latest with no stable tag: $(calls)"
+}
+
+test_web_with_a_version_does_not_ask_the_registry() {
+  fake_registry '{"tags":["v9.9.9"]}'
+  run_update --web 1.3.0
+  called '^python .*--target v1.3.0$' || fail "the given version was not passed: $(calls)" || return 1
+  ! called '^curl' || fail "asked the registry anyway"
+}
+
+test_web_already_on_the_newest_does_not_offer_an_update() {
+  fake_registry '{"tags":["latest","v1.1.0","v1.2.0"]}'
+  run_update --web
+  [[ $STATUS -eq 0 ]] || fail "expected success, got $STATUS: $OUT" || return 1
+  grep -q 'already on v1.2.0' <<<"$OUT" || fail "did not say so: $OUT" || return 1
+  ! called '^python' || fail "started the page anyway: $(calls)" || return 1
+  run_update --web 1.2.0
+  grep -q 'already on v1.2.0' <<<"$OUT" && ! called '^python' || fail "a given version equal to the running one started the page: $OUT"
+}
+
+test_a_failing_copy_during_the_swap_puts_the_old_files_back() {
+  make_new_release v1.3.0
+  printf '#!/usr/bin/env bash\n[[ "$*" != */new/* ]] || exit 1\nexec %s "$@"\n' "$(command -v cp)" >"$T/bin/cp"
+  chmod +x "$T/bin/cp"
+  run_update 1.3.0
+  [[ $STATUS -ne 0 ]] || fail "reported success after a failed swap" || return 1
+  grep -q 'STOPPED' <<<"$OUT" || fail "no stop box: $OUT" || return 1
+  grep -q "previous version's files are back" <<<"$OUT" || fail "no honest status: $OUT" || return 1
+  [[ "$(cat "$T/srv/docker-compose.deploy.yaml")" == "compose of v1.2.0" ]] || fail "old files not restored" || return 1
+  [[ "$(cat "$T/srv/VERSION")" == v1.2.0 ]] || fail "VERSION not restored" || return 1
+  ! called '^deploy-roll' || fail "rolled anyway"
+}
+
+test_a_failure_before_the_swap_leaves_no_copy_and_names_the_real_script() {
+  mkdir "$T/tmp"
+  ENVS=(FAKE_UID=1000 TMPDIR="$T/tmp")
+  run_update --web 1.3.0
+  [[ $STATUS -ne 0 ]] || fail "ran without root" || return 1
+  [[ -z "$(ls -A "$T/tmp")" ]] || fail "left a temporary copy behind: $(ls "$T/tmp")" || return 1
+  grep -q "sudo $T/srv/scripts/standard-setup/update.sh --web 1.3.0" <<<"$OUT" || fail "the hint does not name the real script and its arguments: $OUT"
 }
 
 run_test() {

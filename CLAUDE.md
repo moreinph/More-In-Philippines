@@ -15,7 +15,8 @@ or edited text a user reads. Say **MoreInLaw**.
 ```
 webrtc/                 the only live app; almost all work happens here
   src/                  React + TypeScript + Vite + zustand frontend
-  src-rust/             Actix backend (workspace; `paywall` is a member)
+  src-rust/             Actix backend (workspace; `paywall` and `calendar-sync` are members)
+  src-rust/calendar-sync/  reads a firm's calendar link into busy blocks (library, no DB code)
   mls-wasm/             MLS chat engine compiled to WASM (NOT in the src-rust workspace)
   code-chunker/         chunks this source for MoreInLaw - Offline's drafting helper
   db/dump.sql           CI fixture: schema + real users' data, never deployed
@@ -176,7 +177,7 @@ These are load-bearing and each cost real debugging time.
   offered an update again.
 - **`audit_logs.category` is a DB `CHECK`, and writes are fire-and-forget**, so a
   category missing from it silently drops the event. It has broken three times:
-  every migration that touches it must write the **full union** of every category.
+  every migration that touches it must write the **full union** of every category plus the `x_` arm.
 - **Never compare a role to `"super_admin"`.** The role is `host`; use
   `structs/roles.rs` (`is_host_role`, `HOST_ROLE`). `super_admin` survives only as the
   browser's frozen context key (`X-Auth-Context`, the refresh cookie name,

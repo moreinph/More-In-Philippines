@@ -332,6 +332,8 @@ test_a_failed_start_says_where_to_look() {
   FAKE_ROLL_EXIT=1 install_with "$NPUB"
   [[ $STATUS -ne 0 ]] || fail "reported success after a failed start" || return 1
   grep -q '80 and 443' <<<"$OUT" || fail "no hint about the web ports: $OUT" || return 1
+  grep -qi 'private registry' <<<"$OUT" && grep -q 'sudo docker login' <<<"$OUT" ||
+    fail "no hint about private registry sign-in as root: $OUT" || return 1
   assert_stop_tail
 }
 

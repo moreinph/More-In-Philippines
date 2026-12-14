@@ -15,6 +15,9 @@
 # name. setup:latest, which a firm's first install downloads, moves last and only for a stable
 # version, so a half-published or pre-release version is never what a new firm installs.
 #
+# The setup image also carries the tag's release notes (release.sh writes them into the tag), cut to
+# 4000 bytes, for the Host Dashboard's Updates tab.
+#
 # Settings: those of deploy-lib.sh, plus PUBLIC_AR_HOST and PUBLIC_IMAGES_PUBLISHER_SA, the account
 # it acts as: artifactregistry.reader on AR_HOST's repository, artifactregistry.writer on the public
 # one, and Token Creator on it for each maintainer who publishes. It holds nothing else.
@@ -57,6 +60,15 @@ cd "$WORK/src"
 git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null ||
   die "$tag is not on gitworkshop; release it with release.sh first. Nothing was published"
 git checkout -q --detach "$tag"
+# release-notes.sh folds minor changes into an HTML <details> block for gitworkshop; the Updates tab
+# shows notes as plain text, so that block becomes a heading and loses its tags.
+notes=$(git tag -l --format='%(contents:body)' "$tag" |
+  sed -e 's#^<details><summary>\(.*\)</summary>$#\#\#\# \1#' -e '/^<\/details>$/d')
+if [[ -z "$notes" ]]; then
+  echo "warning: $tag has no release notes; the Updates tab will show none" >&2
+elif (( $(printf '%s' "$notes" | wc -c) > 4000 )); then
+  notes=$(printf '%s\n' "$notes" | LC_ALL=C awk -v max=3988 '{ if (used + length($0) + 1 > max) { print "…and more"; exit } used += length($0) + 1; print }')
+fi
 [[ -f webrtc/Dockerfile.setup ]] ||
   die "$tag predates the Standard setup (no webrtc/Dockerfile.setup); nothing was published"
 
@@ -84,7 +96,7 @@ say "building setup:$tag"
 mkdir -p "$WORK/setup"
 bash webrtc/scripts/make-deploy-bundle.sh "$WORK/setup/setup.tgz" standard "$version" "$PUBLIC_AR_HOST"
 LOCAL+=("$PUBLIC_AR_HOST/setup:$tag")
-docker build -f webrtc/Dockerfile.setup -t "$PUBLIC_AR_HOST/setup:$tag" "$WORK/setup"
+docker build -f webrtc/Dockerfile.setup --build-arg "RELEASE_NOTES=$notes" -t "$PUBLIC_AR_HOST/setup:$tag" "$WORK/setup"
 docker push "$PUBLIC_AR_HOST/setup:$tag"
 
 if [[ "$version" == *-* ]]; then
