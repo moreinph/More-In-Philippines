@@ -14,7 +14,7 @@ will never edit or delete an event the firm created.
 ```
                               read only
 Firm's calendar  ────────────────────────────►  MoreInLaw instance database ──► web + mobile
-(ICS link; CSV, JSON planned)  ◄──────────────  (two-way, planned: MoreInLaw's own bookings)
+(ICS, CSV or JSON link)         ◄─────────────  (two-way, planned: MoreInLaw's own bookings)
 ```
 
 - **Pull mode.** The backend in this workspace uses this crate as a library and runs `sync_source` for
@@ -56,7 +56,7 @@ Planned: a `kernel` feature (mapping events to 50-minute slots) and a `sync` fea
 | `event` | `ExternalEvent`: one busy window in UTC, with optional `Detail` (title, link) |
 | `origin` | `OriginMarker` and `is_moreinlaw_origin`: recognising events MoreInLaw wrote itself |
 | `mapping` | `SourceConfig` (one calendar mapped to one lawyer), `DetailLevel`, time-zone conversion |
-| `source` | `ReadSource`, the trait every reader (ICS, CSV, JSON) implements |
+| `source` | `ReadSource`, the trait every reader implements; `ics`, `csv` and `json` readers. CSV and JSON share one field contract: `webrtc/docs/calendar/calendar-feed-formats.md` |
 | `fetch` | HTTP fetching (`fetch` feature): `client`, with `ETag` / `Last-Modified` caching and a size limit |
 | `sync` | `sync_source` and `SyncOutcome`: one run for one source (fetch, parse, diff, store). Keeps the last good blocks on failure and fetches in full at least daily (`fetch` feature) |
 | `recurrence` | Expanding repeating events over the next 90 days |
@@ -67,9 +67,9 @@ Planned: a `kernel` feature (mapping events to 50-minute slots) and a `sync` fea
 
 ## Status
 
-Early. Working: the ICS reader (Google Calendar, Outlook) with repeating events, HTTP fetching
-with caching and size limits, diffing, the in-memory store, and the sync run. Not yet built: the
-backend wiring (tables, worker), the CSV and JSON readers, slot mapping and the two-way writers. Expect the API to change before 1.0.
+Early. Working: the ICS reader (Google Calendar, Outlook) with repeating events, the CSV and JSON
+readers, HTTP fetching with caching and size limits, diffing, the in-memory store, the sync run and
+the backend wiring (tables, worker). Not yet built: slot mapping and the two-way writers. Expect the API to change before 1.0.
 
 ## Tests
 

@@ -7429,7 +7429,7 @@ CREATE TABLE IF NOT EXISTS public.calendar_sources (
     last_full_at    timestamptz,                         -- last run that read the whole body (not a 304)
     last_error      text,                                -- short code of the last failed run, never text from the source
     created_at      timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT calendar_sources_kind_check CHECK (kind IN ('ics')),
+    CONSTRAINT calendar_sources_kind_check CHECK (kind IN ('ics', 'csv', 'json')),
     CONSTRAINT calendar_sources_detail_check CHECK (detail_level IN ('busy', 'full')),
     CONSTRAINT calendar_sources_label_check CHECK (char_length(label) BETWEEN 1 AND 60),
     CONSTRAINT calendar_sources_error_check CHECK (

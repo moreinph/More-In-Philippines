@@ -1,5 +1,6 @@
 //! `/api/calendar_sources`: a lawyer connects the calendar they already keep (an ICS link from
-//! Google Calendar, Outlook or the firm's website), lists what is connected, and removes it.
+//! Google Calendar or Outlook, or a CSV or JSON link from the firm's website), lists what is
+//! connected, and removes it.
 //! The `external_calendar` worker reads each source into `external_blocks`, which the calendar
 //! endpoints then return as unavailable time.
 //!
@@ -38,8 +39,10 @@ pub fn configure(cfg: &mut web::ServiceConfig) {
 
 #[derive(Deserialize)]
 pub struct CreateSource {
-    /// The calendar's ICS link, `https://…`.
+    /// The calendar's link, `https://…`.
     pub url: String,
+    /// `ics` (the default), `csv` or `json`: which reader the worker uses. Fixed once created.
+    pub format: Option<String>,
     /// What the lawyer calls it, shown on its blocks. Defaults to "Calendar".
     pub label: Option<String>,
     /// IANA zone for event times that carry none, e.g. `Asia/Manila`. Defaults to UTC.
@@ -57,6 +60,8 @@ pub struct SourceView {
     pub host: Option<String>,
     pub timezone: String,
     pub detail: String,
+    /// `ics`, `csv` or `json`.
+    pub format: String,
     pub enabled: bool,
     pub last_attempt_at: Option<DateTime<Utc>>,
     /// Last fully successful read. A "last synced" warning is computed from this.
@@ -93,6 +98,17 @@ fn clean_detail(raw: Option<&str>) -> Result<&'static str, ApiError> {
     }
 }
 
+fn clean_format(raw: Option<&str>) -> Result<&'static str, ApiError> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("ics") => Ok("ics"),
+        Some("csv") => Ok("csv"),
+        Some("json") => Ok("json"),
+        Some(_) => Err(ApiError::BadRequest(
+            "format must be \"ics\", \"csv\" or \"json\"".into(),
+        )),
+    }
+}
+
 fn clean_timezone(raw: Option<&str>) -> Result<String, ApiError> {
     let name = raw
         .map(str::trim)
@@ -117,7 +133,7 @@ fn clean_link(raw: &str) -> Result<String, ApiError> {
     calendar_sync::check_url(link).map_err(|_| {
         ApiError::BadRequest(
             "url must be a public https:// calendar address (for Google Calendar, the secret \
-             address in iCal format)"
+             address in iCal format; for CSV or JSON, the address of the file)"
                 .into(),
         )
     })?;
@@ -149,6 +165,7 @@ fn view(row: &sqlx::postgres::PgRow, host: Option<String>) -> SourceView {
         host,
         timezone: row.get("fallback_tz"),
         detail: row.get("detail_level"),
+        format: row.get("kind"),
         enabled: row.get("enabled"),
         last_attempt_at: row.get("last_attempt_at"),
         last_ok_at: row.get("last_ok_at"),
@@ -157,7 +174,7 @@ fn view(row: &sqlx::postgres::PgRow, host: Option<String>) -> SourceView {
     }
 }
 
-const COLUMNS: &str = "id, label, url_enc, fallback_tz, detail_level, enabled, \
+const COLUMNS: &str = "id, label, url_enc, fallback_tz, detail_level, kind, enabled, \
                        last_attempt_at, last_ok_at, last_error, created_at";
 
 /// `GET /api/calendar_sources`: the signed-in lawyer's connected calendars.
@@ -204,6 +221,7 @@ pub async fn create_source(
     let label = clean_label(body.label.as_deref())?;
     let timezone = clean_timezone(body.timezone.as_deref())?;
     let detail = clean_detail(body.detail.as_deref())?;
+    let format = clean_format(body.format.as_deref())?;
 
     let key = load_key().map_err(|_| {
         error!("calendar sources: encryption key unavailable");
@@ -216,8 +234,8 @@ pub async fn create_source(
 
     // The count is in the INSERT, so two quick requests can't both slip past a separate check.
     let row = sqlx::query(&format!(
-        "INSERT INTO calendar_sources (lawyer_id, label, url_enc, fallback_tz, detail_level) \
-         SELECT $1, $2, $3, $4, $5 \
+        "INSERT INTO calendar_sources (lawyer_id, label, url_enc, fallback_tz, detail_level, kind) \
+         SELECT $1, $2, $3, $4, $5, $7 \
          WHERE (SELECT count(*) FROM calendar_sources WHERE lawyer_id = $1) < $6 \
          RETURNING {COLUMNS}"
     ))
@@ -227,6 +245,7 @@ pub async fn create_source(
     .bind(&timezone)
     .bind(detail)
     .bind(MAX_SOURCES_PER_LAWYER)
+    .bind(format)
     .fetch_optional(pool.get_ref())
     .await
     .map_err(|e| match &e {
@@ -275,6 +294,20 @@ pub async fn delete_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_format_accepts_ics_csv_json_and_defaults_to_ics() {
+        assert_eq!(clean_format(None).unwrap(), "ics");
+        assert_eq!(clean_format(Some(" ")).unwrap(), "ics");
+        assert_eq!(clean_format(Some("csv")).unwrap(), "csv");
+        assert_eq!(clean_format(Some(" json ")).unwrap(), "json");
+    }
+
+    #[test]
+    fn clean_format_rejects_other() {
+        assert!(clean_format(Some("xlsx")).is_err());
+        assert!(clean_format(Some("ICS")).is_err());
+    }
 
     #[test]
     fn links_must_be_public_https() {
@@ -393,6 +426,7 @@ mod db_tests {
             label: Some(label.into()),
             timezone: Some("Asia/Manila".into()),
             detail: None,
+            format: None,
         })
     }
 
@@ -539,6 +573,7 @@ mod db_tests {
                 label: None,
                 timezone: Some("Mars/Olympus".into()),
                 detail: None,
+                format: None,
             }),
         )
         .await;

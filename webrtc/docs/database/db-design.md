@@ -1,7 +1,7 @@
 # Database structure
 
 The PostgreSQL schema as it stands, table by table. Last checked against the database on
-2026-12-10, after `db/migrations/146_audit_logs_firm_categories.sql` (143 checked on 2026-12-09).
+2026-12-14, after `db/migrations/148_calendar_source_formats.sql` (146 checked on 2026-12-10).
 
 The source of truth is `webrtc/db/schema.sql` with every `db/migrations/*.sql` replayed on top, in
 the order `webrtc/scripts/deploy-migrate.sh` uses (`sort -V`). To re-check this document after a
@@ -1174,7 +1174,7 @@ into the shared Y.js editor by the in-session document picker.
 
 - PRIMARY KEY (id);
 - FOREIGN KEY (lawyer_id) → lawyer_profiles(user_id) ON DELETE CASCADE
-- CHECK `calendar_sources_kind_check`: kind = 'ics'
+- CHECK `calendar_sources_kind_check`: kind is 'ics', 'csv' or 'json' (the reader the worker uses)
 - CHECK `calendar_sources_detail_check`: detail_level is 'busy' or 'full'
 - CHECK `calendar_sources_label_check`: label is 1 to 60 characters
 - CHECK `calendar_sources_error_check`: last_error is NULL or one of unreachable, http, invalid, too_large, unsafe_url, storage, config

@@ -315,7 +315,7 @@ fn single_event(uid: &str, event: &Event, t: &Times) -> ExternalEvent {
 
 /// True when `[start, end)` overlaps the window. A zero-length event counts when its start is
 /// inside it.
-fn in_window(start: DateTime<Utc>, end: DateTime<Utc>, window: Window) -> bool {
+pub(crate) fn in_window(start: DateTime<Utc>, end: DateTime<Utc>, window: Window) -> bool {
     if start == end {
         start >= window.from && start < window.to
     } else {

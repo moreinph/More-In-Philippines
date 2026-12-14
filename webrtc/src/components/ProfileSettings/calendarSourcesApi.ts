@@ -1,5 +1,8 @@
 import api from '../Utils/apiClient';
 
+/** Which reader the server uses for the link. Fixed once the calendar is connected. */
+export type CalendarFormat = 'ics' | 'csv' | 'json';
+
 /** A calendar the lawyer connected. The server never sends the link back, only its host. */
 export interface CalendarSource {
   id: number;
@@ -7,6 +10,7 @@ export interface CalendarSource {
   host: string | null;
   timezone: string;
   detail: 'busy' | 'full';
+  format: CalendarFormat;
   enabled: boolean;
   last_attempt_at: string | null;
   /** Last fully successful read; the "last synced" status is computed from this. */
@@ -21,6 +25,7 @@ export interface NewCalendarSource {
   label?: string;
   timezone?: string;
   detail?: 'busy' | 'full';
+  format?: CalendarFormat;
 }
 
 const BASE = '/api/calendar_sources';

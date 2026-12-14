@@ -1,4 +1,4 @@
-//! Reads a law firm's existing calendar (ICS today; CSV and JSON planned) and turns it into busy
+//! Reads a law firm's existing calendar (an ICS, CSV or JSON link) and turns it into busy
 //! blocks for every MoreInLaw instance the firm is connected to. Two-way sync is planned.
 //!
 //! No database code lives here: the caller supplies storage by implementing [`Store`], then
@@ -21,7 +21,10 @@ pub use limits::Limits;
 pub use mapping::{DetailLevel, SourceConfig, SourceKind, SourceUrl};
 pub use origin::OriginMarker;
 pub use source::ReadSource;
+pub use source::csv::CsvSource;
 pub use source::ics::IcsSource;
+pub use source::json::JsonSource;
+pub use source::record::ReadReport;
 pub use store::{MemoryStore, Store, SyncState};
 
 #[cfg(feature = "fetch")]

@@ -284,6 +284,7 @@ struct Due {
     url_enc: Vec<u8>,
     fallback_tz: String,
     detail_level: String,
+    kind: String,
 }
 
 /// Starts the loop. Never fatal and always on: with no sources it only runs one cheap query a
@@ -334,7 +335,7 @@ async fn claim_due(pool: &PgPool, interval_secs: u64) -> Result<Vec<Due>, sqlx::
              ORDER BY last_attempt_at NULLS FIRST \
              LIMIT $2 \
              FOR UPDATE SKIP LOCKED) \
-         RETURNING s.id, s.lawyer_id, s.url_enc, s.fallback_tz, s.detail_level",
+         RETURNING s.id, s.lawyer_id, s.url_enc, s.fallback_tz, s.detail_level, s.kind",
     )
     .bind(interval_secs as f64)
     .bind(BATCH)
@@ -349,6 +350,7 @@ async fn claim_due(pool: &PgPool, interval_secs: u64) -> Result<Vec<Due>, sqlx::
             url_enc: r.get("url_enc"),
             fallback_tz: r.get("fallback_tz"),
             detail_level: r.get("detail_level"),
+            kind: r.get("kind"),
         })
         .collect())
 }
@@ -420,9 +422,10 @@ async fn run_source(pool: &PgPool, store: &PgStore, key: &[u8; KEY_LEN], due: Du
 /// Decrypts the link and builds the crate's config. The `Err` is a `last_error` code.
 fn config_for(key: &[u8; KEY_LEN], due: &Due) -> Result<SourceConfig, &'static str> {
     let link = open_link(key, &due.url_enc).map_err(|_| "config")?;
+    let kind = source_kind(&due.kind).ok_or("config")?;
     let mut config = SourceConfig::new(
         due.id.to_string(),
-        SourceKind::Ics,
+        kind,
         SourceUrl::new(link),
         i64::from(due.lawyer_id),
         &due.fallback_tz,
@@ -434,6 +437,15 @@ fn config_for(key: &[u8; KEY_LEN], due: &Due) -> Result<SourceConfig, &'static s
         DetailLevel::BusyOnly
     };
     Ok(config)
+}
+
+fn source_kind(kind: &str) -> Option<SourceKind> {
+    match kind {
+        "ics" => Some(SourceKind::Ics),
+        "csv" => Some(SourceKind::Csv),
+        "json" => Some(SourceKind::Json),
+        _ => None,
+    }
 }
 
 async fn record_error(pool: &PgPool, id: i64, code: &str) {
@@ -618,6 +630,7 @@ mod tests {
             url_enc: seal_link(&key(), "https://cal.example.com/a.ics").unwrap(),
             fallback_tz: "Asia/Manila".into(),
             detail_level: "full".into(),
+            kind: "ics".into(),
         };
         let config = config_for(&key(), &good).unwrap();
         assert_eq!(config.detail, DetailLevel::Full);
@@ -631,6 +644,38 @@ mod tests {
             ..good
         };
         assert_eq!(config_for(&key(), &bad_zone).unwrap_err(), "config");
+    }
+
+    #[test]
+    fn config_for_maps_kind() {
+        for (kind, expected) in [
+            ("ics", SourceKind::Ics),
+            ("csv", SourceKind::Csv),
+            ("json", SourceKind::Json),
+        ] {
+            let due = Due {
+                id: 1,
+                lawyer_id: 2,
+                url_enc: seal_link(&key(), "https://cal.example.com/a").unwrap(),
+                fallback_tz: "UTC".into(),
+                detail_level: "busy".into(),
+                kind: kind.into(),
+            };
+            assert_eq!(config_for(&key(), &due).unwrap().kind, expected);
+        }
+    }
+
+    #[test]
+    fn unknown_kind_is_config_error() {
+        let due = Due {
+            id: 1,
+            lawyer_id: 2,
+            url_enc: seal_link(&key(), "https://cal.example.com/a").unwrap(),
+            fallback_tz: "UTC".into(),
+            detail_level: "busy".into(),
+            kind: "xlsx".into(),
+        };
+        assert_eq!(config_for(&key(), &due).unwrap_err(), "config");
     }
 
     #[test]

@@ -74,7 +74,7 @@ Verified in the code (MoreInLaw-Online `main`, MoreInLaw-Offline `main-dev`, ker
 
 ### 4.1 Sources
 
-- **FR-1** Read adapters: iCal/ICS URL (covers Google Calendar and Outlook), CSV URL, generic JSON endpoint.
+- **FR-1** Read adapters: iCal/ICS URL (covers Google Calendar and Outlook), CSV URL, generic JSON endpoint. CSV and JSON fields: [calendar-feed-formats.md](calendar-feed-formats.md).
 - **FR-2** A firm with an unusual source (e.g. a CMS such as Strapi) exposes a small JSON or ICS endpoint from its own website rather than needing a custom adapter in this crate.
 - **FR-3** Read adapters have no write path. Writing lives only in separate write adapters (§5), which are compiled in and configured only for two-way.
 - **FR-4** Source URLs can be secret (e.g. Google's "secret address in iCal format"). Treat them as credentials: stored encrypted on the instance, never logged, never shown back in full.
