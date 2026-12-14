@@ -27,6 +27,10 @@ pub use store::{MemoryStore, Store, SyncState};
 #[cfg(feature = "fetch")]
 pub mod fetch;
 #[cfg(feature = "fetch")]
+pub mod public;
+#[cfg(feature = "fetch")]
 pub mod sync;
+#[cfg(feature = "fetch")]
+pub use public::{check_url, is_public_ip, public_client, sync_public};
 #[cfg(feature = "fetch")]
 pub use sync::{SyncOutcome, sync_source, sync_source_at};

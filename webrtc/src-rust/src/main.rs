@@ -159,6 +159,7 @@ use crate::components::services::attachment_lifecycle::start_attachment_lifecycl
 use crate::components::services::booking_reminder::start_booking_reminder_worker;
 use crate::components::services::bug_log;
 use crate::components::services::challenge_sweeper::start_challenge_sweeper;
+use crate::components::services::external_calendar::start_external_calendar_worker;
 use crate::components::services::host_registration::{
     publish_on_start, publish_registration_at_start,
 };
@@ -440,6 +441,9 @@ async fn main() -> std::io::Result<()> {
     start_session_document_lifecycle_worker(pool.clone());
     // Hour-before reminders for both parties to a booking.
     start_booking_reminder_worker(pool.clone());
+    // Reads each lawyer's connected calendar links into busy blocks (external_blocks). Always on:
+    // with no sources it is one cheap query a minute.
+    start_external_calendar_worker(pool.clone());
     // Tells the Host a newer release exists; only a firm's own server on a release build runs it.
     start_release_check_worker(pool.clone());
     // These two destroy data irreversibly, so each is opt-in (`*_ENABLED=true`) and logs
@@ -699,6 +703,7 @@ async fn main() -> std::io::Result<()> {
                     .configure(crate::components::api::turn::configure)
                     .configure(crate::components::api::lawyer_verification::configure)
                     .configure(crate::components::api::profile_display_name::configure)
+                    .configure(crate::components::api::calendar_sources::configure)
                     .configure(crate::components::api::profile_practice_details::configure)
                     .configure(crate::components::api::account_sessions::configure)
                     // Client-reported room activity (recording + document actions). Bearer

@@ -18,6 +18,7 @@ use crate::components::authentication::global_auth::{check_auth_bearer, claims_f
 use crate::components::authentication::lawyer_auth::is_approved_lawyer;
 use crate::components::errors::ApiError;
 use crate::components::services::audit_log::{log_event, LogEventParams};
+use crate::components::services::external_calendar::{external_slots, Audience};
 use crate::components::services::notifications::{
     create_notification, CreateNotificationParams, NotifType,
 };
@@ -672,6 +673,16 @@ pub async fn get_lawyer_unavailable_slots(
         })
         .collect();
     slots.extend(booked);
+    // Time already taken in the lawyer's own connected calendar. A failure here must not be
+    // swallowed: serving the page without these blocks would let a client book a taken time.
+    slots.extend(
+        external_slots(pool.get_ref(), lawyer_id_i64, Audience::Public, None)
+            .await
+            .map_err(|e| {
+                error!(error = ?e, "database query failed while fetching external blocks");
+                ApiError::Db(e)
+            })?,
+    );
     slots.sort_by(|a, b| a.start_time.cmp(&b.start_time));
 
     let npub = sqlx::query_as!(
@@ -790,6 +801,14 @@ pub async fn get_my_unavailable_slots(
         })
         .collect();
     slots.extend(booked);
+    slots.extend(
+        external_slots(pool.get_ref(), lawyer_id_i64, Audience::Owner, from)
+            .await
+            .map_err(|e| {
+                error!(error = ?e, "database query failed while fetching my external blocks");
+                ApiError::Db(e)
+            })?,
+    );
     slots.sort_by(|a, b| a.start_time.cmp(&b.start_time));
 
     Ok(HttpResponse::Ok().json(slots))
