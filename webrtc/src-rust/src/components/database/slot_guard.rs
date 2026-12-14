@@ -1,5 +1,5 @@
-//! Checks that a consultation time does not overlap another booking, a live hold, or a time the
-//! lawyer blocked. When it refuses, the client is told the time is no longer available. This runs
+//! Checks that a consultation time does not overlap another booking, a live hold, a time the
+//! lawyer blocked, or a time from a calendar they connected. When it refuses, the client is told the time is no longer available. This runs
 //! when a client picks a time, pays for it, or asks to reschedule, and they would report a booking
 //! refused for a time that looks free, or two consultations at overlapping times.
 
@@ -53,7 +53,9 @@ pub(crate) async fn lock_lawyer_slots(
 }
 
 /// True if `[start, end)` overlaps any other active booking/hold for this lawyer, or any of
-/// the lawyer's own active `unavailable` calendar blocks. Half-open interval: a booking
+/// the lawyer's own active `unavailable` calendar blocks, or any time read from a connected
+/// calendar that is still switched on. The booking page already hides those times, so this only
+/// stops a stale page or a hand-made request. Half-open interval: a booking
 /// ending exactly when another starts is not a conflict. A hold past its `reserved_until` is
 /// dead even before the sweep cancels it, so it does not count. Call after
 /// `lock_lawyer_slots` when the answer decides a write.
@@ -87,11 +89,27 @@ pub(crate) async fn slot_conflicts(
         return Ok(true);
     }
 
-    sqlx::query_scalar(
+    let own_block: bool = sqlx::query_scalar(
         "SELECT EXISTS(
             SELECT 1 FROM public.calendar_events
             WHERE owner_user_id = $1 AND status = 'active' AND event_type = 'unavailable'
               AND start_time < $3 AND end_time > $2
+        )",
+    )
+    .bind(lawyer_id)
+    .bind(start)
+    .bind(end)
+    .fetch_one(&mut *conn)
+    .await?;
+    if own_block {
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM public.external_blocks b
+            JOIN public.calendar_sources s ON s.id = b.source_id
+            WHERE s.lawyer_id = $1 AND s.enabled
+              AND b.start_time < $3 AND b.end_time > $2
         )",
     )
     .bind(lawyer_id)
@@ -165,6 +183,17 @@ mod tests {
                 .execute(&self.pool)
                 .await
                 .unwrap();
+            // Deleting the source takes its synced blocks with it; the profile must go before the user.
+            sqlx::query("DELETE FROM public.calendar_sources WHERE lawyer_id = $1")
+                .bind(self.lawyer as i32)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM public.lawyer_profiles WHERE user_id = $1")
+                .bind(self.lawyer as i32)
+                .execute(&self.pool)
+                .await
+                .unwrap();
             sqlx::query("DELETE FROM public.users WHERE id = ANY($1)")
                 .bind(vec![self.lawyer, self.client])
                 .execute(&self.pool)
@@ -206,6 +235,36 @@ mod tests {
             .bind(t(from))
             .bind(t(to))
             .bind(status)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        }
+
+        /// One synced time from a connected calendar, as the sync worker would store it.
+        async fn synced(&self, from: i64, to: i64, enabled: bool) {
+            sqlx::query(
+                "INSERT INTO public.lawyer_profiles (user_id) VALUES ($1) ON CONFLICT DO NOTHING",
+            )
+            .bind(self.lawyer as i32)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+            let source: i64 = sqlx::query_scalar(
+                "INSERT INTO public.calendar_sources (lawyer_id, url_enc, enabled)
+                 VALUES ($1, '\\x00'::bytea, $2) RETURNING id",
+            )
+            .bind(self.lawyer as i32)
+            .bind(enabled)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO public.external_blocks (source_id, external_id, start_time, end_time)
+                 VALUES ($1, 'ev-1', $2, $3)",
+            )
+            .bind(source)
+            .bind(t(from))
+            .bind(t(to))
             .execute(&self.pool)
             .await
             .unwrap();
@@ -309,5 +368,48 @@ mod tests {
         f.cleanup().await;
         assert!(!excluded);
         assert!(not_excluded);
+    }
+
+    #[actix_web::test]
+    #[ignore]
+    async fn synced_time_conflicts() {
+        let f = Fixture::new().await;
+        f.synced(600, 660, true).await;
+        let got = f.conflicts(630, 680, ConflictExclusions::default()).await;
+        f.cleanup().await;
+        assert!(got);
+    }
+
+    #[actix_web::test]
+    #[ignore]
+    async fn synced_time_that_only_touches_does_not_conflict() {
+        let f = Fixture::new().await;
+        f.synced(600, 660, true).await;
+        let after = f.conflicts(660, 710, ConflictExclusions::default()).await;
+        let before = f.conflicts(550, 600, ConflictExclusions::default()).await;
+        f.cleanup().await;
+        assert!(!after && !before);
+    }
+
+    #[actix_web::test]
+    #[ignore]
+    async fn synced_time_from_a_disabled_calendar_does_not_conflict() {
+        let f = Fixture::new().await;
+        f.synced(600, 660, false).await;
+        let got = f.conflicts(630, 680, ConflictExclusions::default()).await;
+        f.cleanup().await;
+        assert!(!got);
+    }
+
+    #[actix_web::test]
+    #[ignore]
+    async fn synced_all_day_time_conflicts_with_any_slot_that_day() {
+        let f = Fixture::new().await;
+        f.synced(0, 24 * 60, true).await;
+        let got = f
+            .conflicts(13 * 60, 13 * 60 + 50, ConflictExclusions::default())
+            .await;
+        f.cleanup().await;
+        assert!(got);
     }
 }
