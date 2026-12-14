@@ -41,6 +41,7 @@ export const NOTIFICATION_TONE: Record<NotificationType, NotificationTone> = {
   booking_rescheduled: 'info',
   lost_key_decided: 'info',
   probono_requested: 'info',
+  release_available: 'info',
 };
 
 export type DayGroup = 'Upcoming' | 'Today' | 'Yesterday' | 'Earlier';

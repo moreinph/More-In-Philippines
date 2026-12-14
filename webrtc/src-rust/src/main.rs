@@ -170,6 +170,7 @@ use crate::components::services::nostr_badge_outbox::start_nostr_badge_outbox_wo
 use crate::components::services::nostr_keys::maintainer_secret_state;
 use crate::components::services::nostr_roster::start_roster_debounce_worker;
 use crate::components::services::org_federation::start_federation_worker;
+use crate::components::services::release_check::start_release_check_worker;
 use crate::components::services::screening_retention::start_screening_retention_worker;
 use crate::components::services::session_document_lifecycle::start_session_document_lifecycle_worker;
 use crate::components::services::status_monitor::start_status_monitor;
@@ -439,6 +440,8 @@ async fn main() -> std::io::Result<()> {
     start_session_document_lifecycle_worker(pool.clone());
     // Hour-before reminders for both parties to a booking.
     start_booking_reminder_worker(pool.clone());
+    // Tells the Host a newer release exists; only a firm's own server on a release build runs it.
+    start_release_check_worker(pool.clone());
     // These two destroy data irreversibly, so each is opt-in (`*_ENABLED=true`) and logs
     // that it is off otherwise.
     start_screening_retention_worker(pool.clone());

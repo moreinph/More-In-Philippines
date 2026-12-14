@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::relay_pacer::{classify, cool_down, Pacer, Refusal};
+use super::relay_pacer::{burst, classify, cool_down, Pacer, Refusal};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RelayResult {
@@ -72,18 +72,21 @@ fn row_values(state: RelayState) -> (&'static str, i32, i64) {
     }
 }
 
-/// The first relay in `order` with room for one more event, taking that room; `tried` are left
-/// out. Err is the shortest wait until any of them has room.
+/// The first relay in `order` with room for the `need(relay)` events this badge sends there
+/// (at most the relay's burst), taking that room and returning how many it holds; `tried` are
+/// left out. Err is the shortest wait until any of them has room.
 pub fn choose_primary(
     order: &[String],
     tried: &HashSet<String>,
     pacer: &mut Pacer,
     now: Instant,
-) -> Result<String, Duration> {
+    need: impl Fn(&str) -> u32,
+) -> Result<(String, u32), Duration> {
     let mut shortest: Option<Duration> = None;
     for url in order.iter().filter(|u| !tried.contains(*u)) {
-        match pacer.try_take(url, now) {
-            Ok(()) => return Ok(url.clone()),
+        let n = need(url).clamp(1, burst(url).max(1));
+        match pacer.try_take_n(url, n, now) {
+            Ok(()) => return Ok((url.clone(), n)),
             Err(wait) => shortest = Some(shortest.map_or(wait, |s| s.min(wait))),
         }
     }
@@ -426,18 +429,45 @@ mod tests {
         let order = s(&["wss://relay.snort.social", "wss://relay.primal.net"]);
         let mut pacer = Pacer::new(t0);
         assert_eq!(
-            choose_primary(&order, &HashSet::new(), &mut pacer, now),
-            Ok("wss://relay.snort.social".to_string())
+            choose_primary(&order, &HashSet::new(), &mut pacer, now, |_| 1),
+            Ok(("wss://relay.snort.social".to_string(), 1))
         );
         pacer.refused("wss://relay.snort.social", Refusal::RateLimited, now);
         assert_eq!(
-            choose_primary(&order, &HashSet::new(), &mut pacer, now),
-            Ok("wss://relay.primal.net".to_string())
+            choose_primary(&order, &HashSet::new(), &mut pacer, now, |_| 1),
+            Ok(("wss://relay.primal.net".to_string(), 1))
         );
         let tried: HashSet<String> = ["wss://relay.primal.net".to_string()].into();
         assert_eq!(
-            choose_primary(&order, &tried, &mut pacer, now),
+            choose_primary(&order, &tried, &mut pacer, now, |_| 1),
             Err(Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn primary_reserves_room_for_every_event_of_the_badge() {
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(60);
+        let order = s(&["wss://relay.snort.social", "wss://relay.damus.io"]);
+        let mut pacer = Pacer::new(t0);
+        assert!(pacer.try_take("wss://relay.snort.social", now).is_ok());
+        // Snort has 2 left; badge + definition + award need 3, so damus (burst 2) takes the
+        // badge and the definition, and the award waits for a renewal.
+        assert_eq!(
+            choose_primary(&order, &HashSet::new(), &mut pacer, now, |_| 3),
+            Ok(("wss://relay.damus.io".to_string(), 2))
+        );
+        assert_eq!(pacer.available("wss://relay.damus.io", now), 0);
+        // Three taken in one instant empty the all-relay allowance too, so snort waits for it.
+        assert_eq!(
+            choose_primary(
+                &order,
+                &HashSet::new(),
+                &mut pacer,
+                now + Duration::from_secs(3),
+                |_| 2
+            ),
+            Ok(("wss://relay.snort.social".to_string(), 2))
         );
     }
 
@@ -451,7 +481,7 @@ mod tests {
         pacer.refused("wss://relay.snort.social", Refusal::RateLimited, now);
         pacer.refused("wss://relay.damus.io", Refusal::Banned, now);
         assert_eq!(
-            choose_primary(&order, &HashSet::new(), &mut pacer, now),
+            choose_primary(&order, &HashSet::new(), &mut pacer, now, |_| 1),
             Err(Duration::from_secs(60)),
             "the shortest wait"
         );

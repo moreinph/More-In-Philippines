@@ -274,17 +274,54 @@ pub async fn try_publish_badge(
     // One relay at a time, in priority order, each only while it has room: sending to every
     // relay at once is what got this server's address banned by a noteguard relay. The others
     // get their copy from the outbox's retry pass, at their own pace.
+    //
+    // A kind-8 award cannot be un-awarded, so NIP-58 rides only on "active". Its events go to
+    // the primary only, so the room for them is reserved with the badge's: taken one by one,
+    // the badge used the last of a slow relay's room and the definition never went.
+    let definition = if status == "active" {
+        build_badge_definition(&keys)
+    } else {
+        None
+    };
+    let already_awarded: Option<bool> = if definition.is_some() {
+        sqlx::query_scalar!(
+            "SELECT nip58_award_event_id IS NOT NULL AS \"has_award!\"
+             FROM account_badges
+             WHERE npub = $1 AND badge_type = 'lawyer' AND revoked_at IS NULL",
+            lawyer_npub
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap_or(None)
+    } else {
+        None
+    };
+    let award_needed = definition.is_some() && already_awarded != Some(true);
+    let definition_due: HashSet<String> = if definition.is_some() {
+        let p = pacer().lock().unwrap_or_else(PoisonError::into_inner);
+        order
+            .iter()
+            .filter(|r| p.needs_definition(r))
+            .cloned()
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let need =
+        |relay: &str| 1 + u32::from(definition_due.contains(relay)) + u32::from(award_needed);
+
     let mut tried: HashSet<String> = HashSet::new();
     let mut failed: HashMap<String, Option<String>> = HashMap::new();
-    let primary = loop {
+    let (primary, reserved) = loop {
         let next = choose_primary(
             &order,
             &tried,
             &mut pacer().lock().unwrap_or_else(PoisonError::into_inner),
             Instant::now(),
+            need,
         );
-        let relay = match next {
-            Ok(relay) => relay,
+        let (relay, reserved) = match next {
+            Ok(chosen) => chosen,
             Err(wait) => {
                 let all_asked_to_wait = failed
                     .values()
@@ -305,13 +342,14 @@ pub async fn try_publish_badge(
         };
         tried.insert(relay.clone());
         match client.send_event_to([relay.as_str()], event.clone()).await {
-            Ok(_) => break relay,
+            Ok(_) => break (relay, reserved),
             Err(e) => {
                 let message = e.to_string();
-                pacer()
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .refused(&relay, classify(&message), Instant::now());
+                let now = Instant::now();
+                let mut p = pacer().lock().unwrap_or_else(PoisonError::into_inner);
+                p.give_back(&relay, reserved - 1, now);
+                p.refused(&relay, classify(&message), now);
+                drop(p);
                 failed.insert(relay, Some(message));
             }
         }
@@ -329,85 +367,53 @@ pub async fn try_publish_badge(
     let success: HashSet<String> = [primary.clone()].into();
     let relay_report = relay_results(&tried_in_order, &success, &failed);
 
-    // NIP-58 dual-publish, additive to the kind-30777 event above — see the
-    // module doc. Only attempted on the "active" path: a kind-8 award cannot
-    // be un-awarded, so there is nothing to (re)send on "revoked". Failures
-    // here are logged but don't fail the overall publish — kind 30777 above
-    // already succeeded and is what gates everything. Both go to the primary relay only.
+    // NIP-58 dual-publish, additive to the kind-30777 event above — see the module doc. Failures
+    // here are logged but don't fail the overall publish: kind 30777 is what gates everything.
     let mut nip58_award_event_id: Option<String> = None;
     let mut nip58_badge_coordinate: Option<String> = None;
-    if status == "active" {
-        let already_awarded: Option<bool> = sqlx::query_scalar!(
-            "SELECT nip58_award_event_id IS NOT NULL AS \"has_award!\"
-             FROM account_badges
-             WHERE npub = $1 AND badge_type = 'lawyer' AND revoked_at IS NULL",
-            lawyer_npub
-        )
-        .fetch_optional(pool)
-        .await
-        .unwrap_or(None);
-
-        if let Some(definition) = build_badge_definition(&keys) {
-            // The definition is the same event for every badge, so it goes to each relay once per
-            // process, inside the relay's allowance like every other event. No room, or refused:
-            // the NIP-58 layer waits for the next badge or renewal on that relay.
-            let needs_definition = pacer()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .needs_definition(&primary);
-            let definition_ok = if !needs_definition {
-                true
-            } else if pacer()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .try_take(&primary, Instant::now())
-                .is_err()
-            {
-                false
-            } else {
-                let sent = client
-                    .send_event_to([primary.as_str()], definition.clone())
-                    .await
-                    .is_ok();
-                if sent {
-                    pacer()
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .definition_sent(&primary);
-                }
-                sent
-            };
-            if definition_ok {
-                nip58_badge_coordinate = Some(
-                    Coordinate::new(Kind::BadgeDefinition, keys.public_key())
-                        .identifier(NIP58_DEFINITION_SLUG)
-                        .to_string(),
-                );
-
-                // No room: the award is not recorded, so the next republish (renewal) sends it.
-                let send_award = already_awarded != Some(true)
-                    && pacer()
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .try_take(&primary, Instant::now())
-                        .is_ok();
-                if send_award {
-                    if let Some(award) = build_badge_award(&keys, &definition, lawyer_pubkey) {
-                        let award_id_hex = award.id.to_hex();
-                        match client.send_event_to([primary.as_str()], award).await {
-                            Ok(_) => nip58_award_event_id = Some(award_id_hex),
-                            Err(e) => {
-                                error!(error = %e, npub = lawyer_npub, "failed to publish NIP-58 badge award")
-                            }
+    if let Some(definition) = definition {
+        let mut room = reserved.saturating_sub(1);
+        let definition_ok = if !definition_due.contains(&primary) {
+            true
+        } else if room == 0 {
+            false
+        } else {
+            room -= 1;
+            let sent = client
+                .send_event_to([primary.as_str()], definition.clone())
+                .await
+                .is_ok();
+            if sent {
+                pacer()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .definition_sent(&primary);
+            }
+            sent
+        };
+        if definition_ok {
+            nip58_badge_coordinate = Some(
+                Coordinate::new(Kind::BadgeDefinition, keys.public_key())
+                    .identifier(NIP58_DEFINITION_SLUG)
+                    .to_string(),
+            );
+            // A relay whose burst cannot hold all three sends the award at the next renewal.
+            if award_needed && room > 0 {
+                if let Some(award) = build_badge_award(&keys, &definition, lawyer_pubkey) {
+                    let award_id_hex = award.id.to_hex();
+                    match client.send_event_to([primary.as_str()], award).await {
+                        Ok(_) => nip58_award_event_id = Some(award_id_hex),
+                        Err(e) => {
+                            error!(error = %e, npub = lawyer_npub, "failed to publish NIP-58 badge award")
                         }
                     }
                 }
-            } else {
-                warn!(
-                    npub = lawyer_npub,
-                    "failed to publish NIP-58 badge definition — skipping award"
-                );
             }
+        } else {
+            warn!(
+                npub = lawyer_npub,
+                "failed to publish NIP-58 badge definition — skipping award"
+            );
         }
     }
 

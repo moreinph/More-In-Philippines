@@ -51,9 +51,11 @@ pub async fn get_user_info(claims: Claims, pool: web::Data<sqlx::PgPool>) -> imp
                   lpm.btcpay_store_id,
                   (lpm.btcpay_api_key_enc IS NOT NULL) AS "btcpay_configured!",
                   (lpm.nwc_connection_enc IS NOT NULL) AS "nwc_configured!",
-                  lpm.bolt12_offer
+                  lpm.bolt12_offer,
+                  lp.verified_name
            FROM users u
            LEFT JOIN lawyer_payment_methods lpm ON lpm.user_id = u.id
+           LEFT JOIN lawyer_profiles lp ON lp.user_id = u.id
            WHERE u.npub = $1"#,
         claims.sub
     )
@@ -108,6 +110,12 @@ pub async fn get_user_info(claims: Claims, pool: web::Data<sqlx::PgPool>) -> imp
             serde_json::json!(btcpay.bolt12_offer),
         );
         obj.insert("practice_areas".into(), serde_json::json!(practice_areas));
+        // The greeting's name until the lawyer publishes a Nostr profile; a lawyer created in
+        // bulk starts with only the name the Host entered.
+        obj.insert(
+            "verified_name".into(),
+            serde_json::json!(btcpay.verified_name),
+        );
     }
 
     Ok(HttpResponse::Ok().json(serde_json::json!({ "user": user_json })))

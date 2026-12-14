@@ -219,7 +219,7 @@ const AdminMain = () => {
                 const npub = db_result.data.user.npub
                 const pubkey = convertToHex(npub)
                 const metadata = await fetchMetadata(pubkey as string)
-                db_result.data.user.name = metadata?.display_name || metadata?.name || shortNpub(npub)
+                db_result.data.user.name = metadata?.display_name || metadata?.name || db_result.data.user.verified_name || shortNpub(npub)
                 if (mounted) setName(db_result.data.user.name)
                 // Fail open (missing role -> verified) so a data hiccup can't lock out a
                 // real approved lawyer; only an explicit non-lawyer role blocks the dashboard.

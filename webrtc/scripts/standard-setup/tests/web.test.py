@@ -5,6 +5,7 @@
 #
 #   python3 webrtc/scripts/standard-setup/tests/web.test.py
 
+import getpass
 import http.client
 import importlib.util
 import json
@@ -51,12 +52,17 @@ class SetupWebTest(unittest.TestCase):
         self.setup = setup_web.Setup(
             install=self.install, workdir=tempfile.mkdtemp(dir=self.dir), summary="root, x86_64",
             version="v1.2.0", ip="127.0.0.1", code="ABCD-EFGH-JKMN-PQRS", http_port=0, https_port=0,
-            udp_ports={"3478": 0, "49152": 0, "50175": 0}, bind="127.0.0.1", idle=self.idle())
+            udp_ports={"3478": 0, "49152": 0, "50175": 0}, bind="127.0.0.1", idle=self.idle(),
+            own_ips=self.own_ips())
         self.setup.start()
         self.cookie = None
 
     def idle(self):
         return 60
+
+    # The tests' browser is on 127.0.0.1; by default the page treats it as another computer.
+    def own_ips(self):
+        return set()
 
     def tearDown(self):
         self.setup.stop("test over")
@@ -267,6 +273,166 @@ class Handover(SetupWebTest):
             self.assertEqual(f.read().strip(), "go")
         with open(os.path.join(self.dir, "port")) as f:
             self.assertEqual(f.read().strip(), "closed")
+
+
+class OnTheServer(SetupWebTest):
+    TICKS = {"tcp80": True, "udp3478": True, "udprange": True, "tcp3478": True}
+
+    def own_ips(self):
+        return {"127.0.0.1"}
+
+    def test_a_browser_on_the_server_itself_confirms_each_port_by_a_tick(self):
+        self.sign_in()
+        _, body = self.request("GET", "/api/info")
+        self.assertTrue(body["onServer"])
+        r, _ = self.request("POST", "/api/run", {"answers": ANSWERS, "tcp3478": True, "ticks": {**self.TICKS, "udprange": False}})
+        self.assertEqual(r.status, 400)
+        r, body = self.request("POST", "/api/run", {"answers": ANSWERS, "ticks": self.TICKS})
+        self.assertEqual(r.status, 200, body)
+
+
+class Ticks(SetupWebTest):
+    def test_ticks_count_for_nothing_from_another_computer(self):
+        self.sign_in()
+        _, body = self.request("GET", "/api/info")
+        self.assertFalse(body["onServer"])
+        r, _ = self.request("POST", "/api/run", {"answers": ANSWERS, "tcp3478": True, "ticks": OnTheServer.TICKS})
+        self.assertEqual(r.status, 400)
+
+
+class UpdateMode(SetupWebTest):
+    script_body = """
+        printf 'step\t1\tDownload\n' >&"$MIL_EVENT_FD"
+        echo "$MIL_WEB|$#|$*" >"$STUB_DIR/args"
+        exit ${STUB_EXIT:-0}
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.script = os.path.join(self.dir, "update.sh")
+        with open(self.script, "w") as f:
+            f.write(stub(self.script_body))
+        os.environ["STUB_DIR"] = self.dir
+        os.environ.pop("STUB_EXIT", None)
+        self.setup = setup_web.Setup(
+            install=None, workdir=tempfile.mkdtemp(dir=self.dir), mode="update", script=self.script,
+            current="v1.3.0", target="v1.4.0", code="ABCD-EFGH-JKMN-PQRS", https_port=0, linger=0.3)
+        self.setup.start()
+        self.cookie = None
+
+    def args(self):
+        with open(os.path.join(self.dir, "args")) as f:
+            return f.read().strip()
+
+    def test_update_mode_serves_https_on_localhost_only(self):
+        self.assertEqual([s.server_address[0] for s in self.setup.servers], ["127.0.0.1"])
+        self.assertEqual((self.setup.udp_socks, self.setup.udp_ports), ([], {}))
+        r, body = self.request("GET", "/", cookie=False)
+        self.assertEqual(r.status, 200)
+        self.assertIn(b"MoreInLaw", body)
+
+    def test_update_mode_needs_the_code(self):
+        r, _ = self.request("GET", "/api/info", cookie=False)
+        self.assertEqual(r.status, 401)
+        r, _ = self.request("POST", "/api/run", {}, cookie=False)
+        self.assertEqual(r.status, 401)
+        r, _ = self.request("POST", "/api/session", {"code": "WRONG"})
+        self.assertEqual(r.status, 403)
+        self.sign_in()
+        r, _ = self.request("GET", "/api/info")
+        self.assertEqual(r.status, 200)
+
+    def test_the_page_served_has_the_update_screens(self):
+        _, body = self.request("GET", "/", cookie=False)
+        for screen in (b'data-screen="confirm"', b'data-screen="checks"', b'data-screen="updated"', b'id="updated-keep"'):
+            self.assertIn(screen, body)
+
+    def test_update_info_reports_current_and_target(self):
+        self.sign_in()
+        _, body = self.request("GET", "/api/info")
+        self.assertEqual((body["mode"], body["current"], body["target"]), ("update", "v1.3.0", "v1.4.0"))
+
+    def test_update_run_needs_no_answers_or_ports_and_passes_the_target(self):
+        self.sign_in()
+        r, body = self.request("POST", "/api/run", {})
+        self.assertEqual(r.status, 200, body)
+        body = self.wait_exit()
+        self.assertEqual((body["exit"], body["events"]), (0, [["step", "1", "Download"]]))
+        self.assertEqual(self.args(), "1|1|v1.4.0")
+        # Try again after a failure runs it again, and "latest" means no argument at all.
+        self.setup.target = "latest"
+        r, _ = self.request("POST", "/api/run", {})
+        self.assertEqual(r.status, 200)
+        self.wait_exit()
+        self.assertEqual(self.args(), "1|0|")
+
+    def test_a_finished_update_closes_the_page_after_it_was_read_and_returns_its_exit_code(self):
+        os.environ["STUB_EXIT"] = "0"
+        self.sign_in()
+        self.request("POST", "/api/run", {})
+        self.wait_exit()
+        self.assertTrue(self.setup.done.wait(5), "the page stayed open after the exit was read")
+        self.assertEqual(self.setup.wait(), 0)
+
+    def test_a_failed_update_keeps_the_page_open_for_try_again(self):
+        os.environ["STUB_EXIT"] = "1"
+        self.sign_in()
+        self.request("POST", "/api/run", {})
+        self.assertEqual(self.wait_exit()["exit"], 1)
+        self.assertFalse(self.setup.done.wait(2), "closed although the Host may press Try again")
+
+
+class Terminal(unittest.TestCase):
+    def test_the_link_is_clickable_only_on_a_terminal(self):
+        url = "http://203.0.113.10/#code=ABCD"
+        self.assertEqual(setup_web.terminal_link(url, False), url)
+        self.assertEqual(setup_web.terminal_link(url, True), "\x1b]8;;" + url + "\x1b\\" + url + "\x1b]8;;\x1b\\")
+
+    def fake(self, name, body):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as f:
+            f.write(stub(body))
+        os.chmod(path, 0o755)
+
+    def setUp(self):
+        self.bin = tempfile.mkdtemp()
+        self.calls = os.path.join(self.bin, "calls")
+        self.env = dict(os.environ)
+        os.environ["PATH"] = self.bin + os.pathsep + os.environ["PATH"]
+        os.environ["SUDO_USER"] = getpass.getuser()
+        os.environ["CALLS"] = self.calls
+        self.fake("runuser", 'echo "runuser $*" >>"$CALLS"\n')
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.env)
+
+    def loginctl(self, remote):
+        self.fake("loginctl", f"""
+            case "$1 $4" in
+              "show-user Display") echo 3 ;;
+              "show-session Remote") echo {remote} ;;
+              "show-session Type") echo x11 ;;
+              "show-session Display") echo :0 ;;
+            esac
+        """)
+
+    def called(self):
+        time.sleep(0.3)
+        return open(self.calls).read() if os.path.exists(self.calls) else ""
+
+    def test_a_desktop_on_this_machine_opens_the_link_as_the_person_who_ran_sudo(self):
+        self.loginctl("no")
+        self.assertTrue(setup_web.open_on_desktop("http://127.0.0.1/#code=ABCD"))
+        got = self.called()
+        self.assertIn("-u " + getpass.getuser() + " -- env", got)
+        self.assertIn("DISPLAY=:0", got)
+        self.assertIn("xdg-open http://127.0.0.1/#code=ABCD", got)
+
+    def test_a_remote_login_opens_nothing(self):
+        self.loginctl("yes")
+        self.assertFalse(setup_web.open_on_desktop("http://127.0.0.1/#code=ABCD"))
+        self.assertEqual(self.called(), "")
 
 
 class Idle(SetupWebTest):

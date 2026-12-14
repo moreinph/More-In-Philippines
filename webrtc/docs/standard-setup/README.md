@@ -189,11 +189,36 @@ backups would protect them better; that is a later improvement.
 
 ## Updating
 
-When we publish a new release:
+When we publish a new release, the **Host Dashboard** bell says so and shows the command to run.There are two ways to update, and both run the same four steps.
+
+**In a browser.** On the server:
+
+```bash
+sudo /opt/moreinlaw/scripts/standard-setup/update.sh --web
+```
+
+The page listens only on the server itself, so the internet cannot reach it. On your own computer,
+open a tunnel to it:
+
+```bash
+ssh -L 8443:localhost:8443 <you>@<server>
+```
+
+Then open the `https://localhost:8443/#code=...` link the server prints. The browser warns that the
+connection is not private, because the page uses a temporary certificate: choose **Advanced**, then
+**Proceed**. Keep the tunnel open until the update finishes. If port 8443 is already taken, pick a
+free port with `MIL_WEB_HTTPS_PORT`, for example `sudo MIL_WEB_HTTPS_PORT=8444 /opt/moreinlaw/scripts/standard-setup/update.sh --web`,
+and use that number in the tunnel (`-L 8444:localhost:8444`) and in the link.
+
+**In the terminal.** Give the version, or leave it out for the latest:
 
 ```bash
 sudo /opt/moreinlaw/scripts/standard-setup/update.sh 1.3.0
 ```
+
+The terminal shows four numbered steps: **Download** gets the new release, **Settings** checks
+`.env.deploy` for anything new it needs from you, **Files** puts the new files in place, and
+**Restart** backs up the database, starts the new version and checks that the site answers.
 
 Leave out the version to take the latest one. The update backs up the database first, then
 moves to the new release and checks that the site answers. If it does not, it puts the
