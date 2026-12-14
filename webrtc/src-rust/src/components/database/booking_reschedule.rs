@@ -28,59 +28,8 @@ use crate::components::services::notifications::{
 use crate::components::services::refunds;
 use crate::components::structs::database::{OwedRefund, RescheduleSlotRequest};
 
+use super::slot_guard::{slot_conflicts, ConflictExclusions, ADVISORY_LOCK_CLASS_LAWYER_SLOTS};
 use tracing::error;
-
-/// `classid` for this module's `pg_advisory_xact_lock(classid, objid)` calls, with `objid` a
-/// `lawyer_id`. Advisory keys share one database-wide namespace, so every feature claims its
-/// own classid — 4_100 is `ADVISORY_LOCK_CLASS_AFFIDAVIT_CAP` in `api::affidavit_screening`.
-const ADVISORY_LOCK_CLASS_LAWYER_SLOTS: i32 = 4_200;
-
-/// True if `[start, end)` overlaps any other active booking/hold for this lawyer, or any of
-/// the lawyer's own active `unavailable` calendar blocks. Half-open interval: a booking
-/// ending exactly when another starts is not a conflict. `exclude_slot_id` lets
-/// `accept_reschedule` re-check without the booking's own (pre-move) row counting against
-/// itself.
-async fn slot_conflicts(
-    conn: &mut sqlx::PgConnection,
-    lawyer_id: i64,
-    start: chrono::DateTime<Utc>,
-    end: chrono::DateTime<Utc>,
-    exclude_slot_id: Option<i64>,
-) -> Result<bool, sqlx::Error> {
-    let booking_conflict = sqlx::query_scalar!(
-        r#"SELECT EXISTS(
-            SELECT 1 FROM public.lawyer_time_slots
-            WHERE lawyer_id = $1 AND status IN ('booked', 'pending')
-              AND ($4::bigint IS NULL OR id <> $4)
-              AND start_time < $3 AND end_time > $2
-        ) AS "exists!""#,
-        lawyer_id,
-        start,
-        end,
-        exclude_slot_id
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-
-    if booking_conflict {
-        return Ok(true);
-    }
-
-    let calendar_conflict = sqlx::query_scalar!(
-        r#"SELECT EXISTS(
-            SELECT 1 FROM public.calendar_events
-            WHERE owner_user_id = $1 AND status = 'active' AND event_type = 'unavailable'
-              AND start_time < $3 AND end_time > $2
-        ) AS "exists!""#,
-        lawyer_id,
-        start,
-        end
-    )
-    .fetch_one(&mut *conn)
-    .await?;
-
-    Ok(calendar_conflict)
-}
 
 /// The dedupe index allows one reminder of each kind per booking, so a moved booking must lose
 /// its old ones to be reminded again at the new time.
@@ -164,7 +113,7 @@ pub async fn request_reschedule(
         booking.lawyer_id,
         body.start_time,
         body.end_time,
-        Some(id),
+        ConflictExclusions::slot(id),
     )
     .await
     .map_err(|e| {
@@ -392,7 +341,7 @@ pub async fn accept_reschedule(
         lawyer_id,
         request.requested_start_time,
         request.requested_end_time,
-        Some(request.slot_id),
+        ConflictExclusions::slot(request.slot_id),
     )
     .await
     .map_err(|e| {
@@ -773,7 +722,7 @@ pub async fn lawyer_reschedule(
         lawyer_id,
         body.start_time,
         body.end_time,
-        Some(slot_id),
+        ConflictExclusions::slot(slot_id),
     )
     .await
     .map_err(|e| {
