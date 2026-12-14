@@ -15,7 +15,8 @@ or edited text a user reads. Say **MoreInLaw**.
 ```
 webrtc/                 the only live app; almost all work happens here
   src/                  React + TypeScript + Vite + zustand frontend
-  src-rust/             Actix backend (workspace; `paywall` is a member)
+  src-rust/             Actix backend (workspace; `paywall` and `calendar-sync` are members)
+  src-rust/calendar-sync/  reads a firm's calendar link into busy blocks (library, no DB code)
   mls-wasm/             MLS chat engine compiled to WASM (NOT in the src-rust workspace)
   code-chunker/         chunks this source for MoreInLaw - Offline's drafting helper
   db/dump.sql           CI fixture: schema + real users' data, never deployed
