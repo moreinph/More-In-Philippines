@@ -52,6 +52,10 @@ pub enum Error {
     /// same rule: no event text, no URLs.
     #[error("storage error: {0}")]
     Store(String),
+    /// A source address was refused: not https, not a public domain name, or it carries
+    /// credentials or an unusual port. Says nothing about the address itself (NFR-1).
+    #[error("source address not allowed")]
+    UnsafeUrl,
     /// A two-way write target refused or failed a request.
     #[error("{}", match status {
             Some(s) => format!("write target failed with HTTP {s}"),

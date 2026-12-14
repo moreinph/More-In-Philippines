@@ -15,6 +15,7 @@ pub mod aws;
 pub mod badge;
 pub mod blossom;
 pub mod bug_testing;
+pub mod calendar_sources;
 pub mod chat;
 pub mod chat_gate;
 pub mod guest_links;
