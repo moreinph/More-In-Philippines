@@ -113,8 +113,40 @@ describe('HostNotificationBell', () => {
     await screen.findByText('1');
     await user.click(screen.getByLabelText('Notifications'));
 
-    expect(await screen.findByText(/MoreInLaw v1\.4\.0 is available\. This server runs v1\.3\.0\./)).toBeInTheDocument();
-    expect(screen.getByText(/sudo \/opt\/moreinlaw\/scripts\/standard-setup\/update\.sh --web/)).toBeInTheDocument();  });
+    expect(await screen.findByText(/MoreInLaw v1\.4\.0 is available\. This server runs v1\.3\.0\. See the Updates tab\./)).toBeInTheDocument();
+    expect(screen.queryByText(/update\.sh/)).not.toBeInTheDocument();
+  });
+
+  it('opens the Updates tab when a release notice is clicked', async () => {
+    const user = userEvent.setup();
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === '/api/notifications/unread_count') return Promise.resolve({ data: { count: 1 } });
+      if (url === '/api/notifications') {
+        return Promise.resolve({
+          data: [{
+            id: 9,
+            notif_type: 'release_available',
+            title: 'A new MoreInLaw version is available',
+            body: JSON.stringify({ version: 'v1.4.0', running: 'v1.3.0' }),
+            reference_id: 1004000,
+            created_at: '2026-12-11T01:00:00Z',
+            read_at: null,
+          }],
+        });
+      }
+      return Promise.reject(new Error(`unexpected url: ${url}`));
+    });
+    render(
+      <MemoryRouter>
+        <HostNotificationBell />
+      </MemoryRouter>
+    );
+    await screen.findByText('1');
+    await user.click(screen.getByLabelText('Notifications'));
+    await user.click(await screen.findByText('A new MoreInLaw version is available'));
+
+    expect(mockNavigate).toHaveBeenCalledWith('/host/updates');
+  });
 
   it('marks everything read from Mark all as read', async () => {
     const user = userEvent.setup();

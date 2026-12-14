@@ -43,6 +43,7 @@ pub mod probono_codes;
 pub mod profile_display_name;
 pub mod profile_practice_details;
 pub mod referrals;
+pub mod release_updates;
 pub mod rooms;
 pub mod screening;
 pub mod session_documents;

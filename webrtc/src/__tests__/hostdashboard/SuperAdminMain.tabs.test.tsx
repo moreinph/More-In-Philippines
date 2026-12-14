@@ -43,6 +43,10 @@ jest.mock('../../components/SuperAdmin/TabPermissions/TabPermissionsEditor', () 
   __esModule: true,
   default: () => <div>Tab Permissions pane</div>,
 }));
+jest.mock('../../components/SuperAdmin/Updates/UpdatesPage', () => ({
+  __esModule: true,
+  default: () => <div>Updates pane</div>,
+}));
 jest.mock('../../components/ProfileSettings/components/ProfileBadge', () => ({
   __esModule: true,
   default: () => <div>Badge pane</div>,
@@ -116,6 +120,17 @@ describe('SuperAdminMain tab gating', () => {
     expect(await screen.findByText('Lawyer Onboarding pane')).toBeInTheDocument();
     expect(screen.getAllByText('Lawyer Onboarding').length).toBeGreaterThan(0);
     expect(screen.getByText('My Badge')).toBeInTheDocument();
+  });
+
+  it('renders the Updates pane and lists it last in the sidebar for the Host', async () => {
+    setActiveAuthContext('super_admin');
+    mockedApi.get.mockResolvedValue({ data: { tab_keys: ['updates', 'badge'] } });
+
+    renderAt('/host/updates');
+
+    expect(await screen.findByText('Updates pane')).toBeInTheDocument();
+    const labels = screen.getAllByText(/^(Updates|My Badge)$/).map((el) => el.textContent);
+    expect(labels.indexOf('My Badge')).toBeLessThan(labels.indexOf('Updates'));
   });
 
   it('marks the active sidebar row with its fill alone, with no inset bar down its left edge', async () => {

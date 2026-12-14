@@ -1,5 +1,5 @@
-// Writes the sentence under each bell entry, such as who sent a refund, when a consultation starts,
-// or that a newer MoreInLaw version is out and how to update. Missing details give plainer wording.
+// Writes the sentence under each bell entry, such as a refund, a consultation start or a new version.
+// Missing details give plainer wording.
 // This runs when the user opens the bell. They would report a vague sentence or a wrong name.
 
 import { Box, Typography } from '@mui/material';
@@ -290,15 +290,9 @@ export default function NotificationBody({ n }: { n: NotificationItem }) {
       return (
         <Box>
           <Caption>
-            {`MoreInLaw ${parsed.version ?? 'has a new version'} is available. This server runs ${parsed.running ?? 'an older version'}.`}
+            {`MoreInLaw ${parsed.version ?? 'has a new version'} is available. This server runs ${parsed.running ?? 'an older version'}. See the Updates tab.`}
           </Caption>
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ display: 'block', mt: 0.25, fontFamily: 'monospace', ...NO_OVERFLOW_SX }}
-          >
-            To update, run on the server: sudo /opt/moreinlaw/scripts/standard-setup/update.sh --web
-          </Typography>        </Box>
+        </Box>
       );
 
     default:

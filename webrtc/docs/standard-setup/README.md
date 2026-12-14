@@ -189,7 +189,11 @@ backups would protect them better; that is a later improvement.
 
 ## Updating
 
-When we publish a new release, the **Host Dashboard** bell says so and shows the command to run.There are two ways to update, and both run the same four steps.
+The **Updates** tab in the Host Dashboard shows the version you are running, the newer releases and
+their release notes. It checks once a day. The notes come from each release's tag: when we publish a
+release, `publish-images.sh` puts them into the setup image.
+
+When we publish a new release, the **Host Dashboard** bell says so, and the Updates tab shows the command to run. There are two ways to update, and both run the same four steps.
 
 **In a browser.** On the server:
 

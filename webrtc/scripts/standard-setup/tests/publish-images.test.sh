@@ -39,6 +39,9 @@ EOF
 #!/usr/bin/env bash
 echo "docker $*" >>"$T/calls"
 echo "docker $1 as=${CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT:-self}" >>"$T/as"
+if [[ "$1" == build ]]; then
+  for a in "$@"; do [[ "$a" == RELEASE_NOTES=* ]] && printf '%s' "${a#RELEASE_NOTES=}" >"$T/notes"; done
+fi
 [[ "$1" == push && -n "${FAKE_PUSH_FAIL:-}" && "$2" == *"$FAKE_PUSH_FAIL"* ]] && exit 1
 exit 0
 EOF
@@ -46,6 +49,14 @@ EOF
 }
 
 put() { mkdir -p "$(dirname "$1/$2")" && printf '%s\n' "$3" >"$1/$2"; }
+
+# The notes a release tag carries after its title, as release.sh writes them.
+tag_notes() {
+  case "$1" in
+    v1.2.0) printf 'Fixes the login page.\nAdds the Updates tab.\n\n<details><summary>Other changes (2): tests, docs, CI, refactors</summary>\n\n- Tidies a test.\n\n</details>\n' ;;
+    v1.5.0) local i; for i in $(seq 1 60); do printf 'Note line %02d %s\n' "$i" "$(printf 'x%.0s' {1..80})"; done ;;
+  esac
+}
 
 # $1: tags to make on main's tip. A commit before the Standard setup carries v0.9.0.
 make_gitworkshop() {
@@ -61,7 +72,10 @@ printf 'bundle' >"$1"
 EOF
   git -C "$T/work" add -A && git -C "$T/work" commit -q -m "feat: standard setup"
   local tag
-  for tag in $1; do git -C "$T/work" tag -a "$tag" -m "$tag"; done
+  for tag in $1; do
+    { echo "MoreInLaw $tag"; echo; tag_notes "$tag"; } >"$T/tagmsg"
+    git -C "$T/work" tag -a "$tag" -F "$T/tagmsg"
+  done
   git init -q --bare "$T/gw.git"
   git -C "$T/work" push -q "$T/gw.git" main --tags
 }
@@ -72,7 +86,7 @@ setup_test() {
   git config --global init.defaultBranch main
   git config --global user.name "Test" && git config --global user.email test@example.invalid
   make_fakes
-  make_gitworkshop "v1.2.0 v1.3.0-rc.1"
+  make_gitworkshop "v1.2.0 v1.3.0-rc.1 v1.5.0"
   export PATH="$T/bin:$PATH" AR_HOST="$AR" PUBLIC_AR_HOST="$PUB" GCP_DEPLOY_SA="$DEPLOY_SA" \
     PUBLIC_IMAGES_PUBLISHER_SA="$PUBLISHER" \
     GCP_PROJECT=test-project TMPDIR="$T/tmp" DEPLOY_ENV_FILE="$T/deploy.env"
@@ -161,6 +175,30 @@ t_a_pre_release_leaves_latest_alone() {
 t_latest_moves_only_after_every_other_push_worked() {
   if FAKE_PUSH_FAIL=setup:v1.2.0 publish 1.2.0; then fail "succeeded with a failed push"; return; fi
   ! called "setup:latest" || fail "moved setup:latest after a failed push"
+}
+
+t_tag_notes_reach_the_setup_build() {
+  publish 1.2.0 || { fail "$(cat "$T/out")"; return; }
+  grep -q "Adds the Updates tab." "$T/notes" || fail "notes were: $(cat "$T/notes" 2>/dev/null)"
+}
+
+t_notes_lose_their_html_details_block() {
+  publish 1.2.0 || { fail "$(cat "$T/out")"; return; }
+  grep -qx "### Other changes (2): tests, docs, CI, refactors" "$T/notes" || { fail "no heading: $(cat "$T/notes")"; return; }
+  if grep -q "<" "$T/notes"; then fail "HTML left: $(cat "$T/notes")"; fi
+}
+
+t_long_notes_are_cut_on_a_line_and_say_so() {
+  publish 1.5.0 || { fail "$(cat "$T/out")"; return; }
+  [[ "$(tail -n 1 "$T/notes")" == "…and more" ]] || { fail "last line: $(tail -n 1 "$T/notes")"; return; }
+  (( $(wc -c <"$T/notes") <= 4000 )) || { fail "$(wc -c <"$T/notes") bytes"; return; }
+  if grep -qvxE '(Note line [0-9]{2} x{80}|…and more)' "$T/notes"; then fail "cut inside a line"; fi
+}
+
+t_a_tag_without_notes_publishes_and_warns() {
+  publish 1.3.0-rc.1 || { fail "$(cat "$T/out")"; return; }
+  grep -q "no release notes" "$T/out" || { fail "no warning: $(cat "$T/out")"; return; }
+  called "^docker push $PUB/setup:v1.3.0-rc.1$" || fail "no setup image"
 }
 
 run_test() {

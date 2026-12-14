@@ -106,6 +106,19 @@ pub async fn require_tab_lawyers<B: MessageBody + 'static>(
     .await
 }
 
+/// `middleware::from_fn` guard for `/api/host/updates`. Same ordering rule as `require_tab_lawyers`.
+pub async fn require_tab_updates<B: MessageBody + 'static>(
+    req: ServiceRequest,
+    next: Next<B>,
+) -> Result<ServiceResponse<BoxBody>, actix_web::Error> {
+    require_tab_mw(
+        req,
+        next,
+        crate::components::structs::tab_permissions::TAB_UPDATES,
+    )
+    .await
+}
+
 /// `middleware::from_fn` guard for `/db_api/admin` (`all_unavailable_slots`).
 pub async fn require_tab_schedule<B: MessageBody + 'static>(
     req: ServiceRequest,
