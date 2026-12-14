@@ -17,7 +17,8 @@ export interface CalendarEvent {
    */
   reason: string | null;
   source?: 'api' | 'nostr';
-  event_type?: 'unavailable' | 'note';
+  /** 'external': read from a calendar the lawyer connected (calendar_sources). Read-only here. */
+  event_type?: 'unavailable' | 'note' | 'external';
   /** User-entered title. Only present on API-sourced events created after migration 025. */
   title?: string | null;
   /** User-entered description. Only present on API-sourced events. */

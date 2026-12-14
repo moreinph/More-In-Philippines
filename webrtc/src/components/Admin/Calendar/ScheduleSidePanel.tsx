@@ -78,6 +78,7 @@ export default function ScheduleSidePanel({
   let note: string | null = null;
   if (kind === 'booked') note = 'Booked through MoreInLaw. Details opens the booking.';
   else if (kind === 'note') note = 'Only you see this. It does not block bookings.';
+  else if (event.event_type === 'external') note = 'From your connected calendar. Clients cannot book you during this time. Change it in that calendar.';
   else if (kind === 'unavailable') note = canModify ? 'Clients cannot book you during this time.' : 'Synced from your Nostr calendar.';
   if (note && canModify && canDrag) note += ' Drag it on the week to move it.';
 
