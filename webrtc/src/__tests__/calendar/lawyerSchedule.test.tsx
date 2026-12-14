@@ -189,6 +189,42 @@ describe("Schedule tab: week planner", () => {
     expect(mockedApi.patch).not.toHaveBeenCalled();
   });
 
+  it("opens a window to connect a calendar, and redraws the schedule once one is added", async () => {
+    let calendars: unknown[] = [];
+    const created = {
+      id: 5, label: "Calendar", host: "cal.example.com", timezone: "Asia/Manila", detail: "busy",
+      enabled: true, last_attempt_at: null, last_ok_at: null, last_error: null, created_at: at(0, 8),
+    };
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === "/db_api/lawyer_unavailable_slots") return Promise.resolve({ data: SLOTS });
+      if (url === "/db_api/lawyer_bookings") return Promise.resolve({ data: BOOKINGS });
+      if (url === "/api/calendar_sources") return Promise.resolve({ data: calendars });
+      return Promise.resolve({ data: [] });
+    });
+    mockedApi.post.mockImplementation((url: string) => {
+      if (url === "/api/calendar_sources") {
+        calendars = [created];
+        return Promise.resolve({ data: created });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Add calendar" }));
+
+    const dialog = await screen.findByRole("dialog", { name: /Connected calendars/ });
+    expect(await within(dialog).findByText(/No calendars connected yet/)).toBeInTheDocument();
+    const slotLoads = () =>
+      mockedApi.get.mock.calls.filter(([u]) => u === "/db_api/lawyer_unavailable_slots").length;
+    const before = slotLoads();
+
+    fireEvent.change(within(dialog).getByLabelText(/Calendar link/), { target: { value: "https://cal.example.com/a.ics" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect calendar" }));
+
+    await waitFor(() => expect(slotLoads()).toBe(before + 1));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Connected calendars/ })).toBeNull());
+  });
+
   it("counts the week's bookings and blocked hours in the tiles", async () => {
     renderPage();
     await screen.findByRole("button", { name: /Ramon Bautista, Booked/ });

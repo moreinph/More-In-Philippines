@@ -7,6 +7,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Box, Button, IconButton, Typography, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
+import EventAvailableIcon from '@mui/icons-material/EventAvailable';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import api from "../../Utils/apiClient";
@@ -14,6 +15,7 @@ import { extractApiError } from "../../Utils/apiClient";
 import { showAlert } from "../../Utils/AlertContext";
 import { getNamespacedAccountInfo } from "../../Utils/AuthContext";
 import styles from './LawyerCalendar.module.css';
+import ConnectedCalendarsDialog from './ConnectedCalendarsDialog';
 import { type CalendarEvent, fetchNostrCalendarEvents, publishCalendarEvent } from './NostrCalendar';
 import EventDetailModal from '../../Calendar/EventDetailModal';
 import { detectUserCountry } from '../../Calendar/timezone';
@@ -197,6 +199,7 @@ const LawyerCalendar: React.FC = () => {
   const [clientNames, setClientNames] = useState<Record<string, string>>({});
 
   // Delete confirmation modal
+  const [calendarsOpen, setCalendarsOpen] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
 
@@ -924,6 +927,9 @@ const LawyerCalendar: React.FC = () => {
             <Button variant="outlined" onClick={() => goTo(new Date())} sx={actionSx}>
               Today
             </Button>
+            <Button variant="outlined" startIcon={<EventAvailableIcon />} onClick={() => setCalendarsOpen(true)} sx={actionSx}>
+              Add calendar
+            </Button>
             <Button variant="contained" startIcon={<AddIcon />} onClick={() => openCreateModalFor(viewSelectedDate)} sx={actionSx}>
               New event
             </Button>
@@ -1320,6 +1326,15 @@ const LawyerCalendar: React.FC = () => {
         )}
 
         {sheet.element}
+
+        <ConnectedCalendarsDialog
+          open={calendarsOpen}
+          onClose={() => {
+            setCalendarsOpen(false);
+            void reloadRef.current();
+          }}
+          onChange={() => void reloadRef.current()}
+        />
       </Box>
     </Box>
   );

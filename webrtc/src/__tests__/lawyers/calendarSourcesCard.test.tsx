@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import api, { extractApiErrorCode } from '../../components/Utils/apiClient';
 import CalendarSourcesCard from '../../components/ProfileSettings/components/CalendarSourcesCard';
+import ConnectedCalendars from '../../components/ProfileSettings/components/ConnectedCalendars';
 import { sourceStatus } from '../../components/ProfileSettings/calendarSourceStatus';
 import type { CalendarSource } from '../../components/ProfileSettings/calendarSourcesApi';
 
@@ -124,6 +125,78 @@ describe('CalendarSourcesCard', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(mockedApi.delete).toHaveBeenCalledWith('/api/calendar_sources/4'));
     await waitFor(() => expect(screen.queryByText('Website')).toBeNull());
+  });
+});
+
+describe('ConnectedCalendars onChange', () => {
+  beforeEach(() => {
+    mockedApi.get.mockReset();
+    mockedApi.post.mockReset();
+    mockedApi.delete.mockReset();
+    mockedCode.mockReset().mockReturnValue(undefined);
+  });
+
+  it('tells the page after a calendar is connected', async () => {
+    mockedApi.get.mockResolvedValue({ data: [] });
+    mockedApi.post.mockResolvedValue({ data: source({ id: 9, last_ok_at: null, last_attempt_at: null }) });
+    const onChange = jest.fn();
+    render(<ConnectedCalendars onChange={onChange} />);
+    await screen.findByText(/No calendars connected yet/);
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Calendar link/), { target: { value: 'https://cal.example.com/a.ics' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect calendar' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+  });
+
+  it('tells the page after a calendar is removed', async () => {
+    mockedApi.get.mockResolvedValue({ data: [source()] });
+    mockedApi.delete.mockResolvedValue({});
+    const onChange = jest.fn();
+    render(<ConnectedCalendars onChange={onChange} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Website' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+  });
+
+  it('does not tell the page when a failed add changed nothing', async () => {
+    mockedApi.get.mockResolvedValue({ data: [] });
+    mockedApi.post.mockRejectedValue(new Error('nope'));
+    const onChange = jest.fn();
+    render(<ConnectedCalendars onChange={onChange} />);
+    await screen.findByText(/No calendars connected yet/);
+    fireEvent.change(screen.getByLabelText(/Calendar link/), { target: { value: 'https://cal.example.com/a.ics' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect calendar' }));
+    await screen.findByText('server said no');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('tells the page when a waiting calendar finishes its first sync', async () => {
+    jest.useFakeTimers();
+    try {
+      const waiting = source({ last_ok_at: null, last_attempt_at: null });
+      mockedApi.get
+        .mockResolvedValueOnce({ data: [waiting] })
+        .mockResolvedValue({ data: [source({ last_ok_at: new Date().toISOString() })] });
+      const onChange = jest.fn();
+      render(<ConnectedCalendars onChange={onChange} />);
+      expect(await screen.findByText(/Waiting for the first sync/)).toBeInTheDocument();
+      expect(onChange).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(20_000);
+      });
+      await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('can leave out its own heading when a dialog already has one', async () => {
+    mockedApi.get.mockResolvedValue({ data: [] });
+    render(<ConnectedCalendars hideIntro />);
+    await screen.findByText(/No calendars connected yet/);
+    expect(screen.queryByText('Connected calendars')).toBeNull();
   });
 });
 
