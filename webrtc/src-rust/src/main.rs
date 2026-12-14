@@ -40,7 +40,9 @@ use crate::components::authentication::paralegal_auth::verify_paralegal_login;
 use crate::components::authentication::super_admin_auth::{
     require_super_admin_role, verify_super_admin_login,
 };
-use crate::components::authentication::tab_guard::{require_tab_lawyers, require_tab_schedule};
+use crate::components::authentication::tab_guard::{
+    require_tab_lawyers, require_tab_schedule, require_tab_updates,
+};
 use crate::components::authentication::unified_auth::verify_unified_login;
 use crate::components::services::message_crypto::{self, ChatKey};
 use crate::components::services::probono_code::CodeKey;
@@ -153,6 +155,7 @@ use crate::components::api::host_registry::{
     reverify_host_organization, suspend_host_organization, sync_host_registry,
 };
 use crate::components::api::org_federation as org_federation_api;
+use crate::components::api::release_updates::get_updates;
 use crate::components::services::affidavit_evidence_retention::start_affidavit_evidence_retention_worker;
 use crate::components::services::approval_cache::ApprovalCache;
 use crate::components::services::attachment_lifecycle::start_attachment_lifecycle_worker;
@@ -1004,6 +1007,13 @@ async fn main() -> std::io::Result<()> {
                             .wrap(from_fn(require_super_admin_role))
                             .wrap(from_fn(bearer_auth_middleware))
                             .route("", web::put().to(update_host_branding)),
+                    )
+                    // Release check snapshot for the Host's Updates tab, gated like `/host/lawyers`.
+                    .service(
+                        web::scope("/host/updates")
+                            .wrap(from_fn(require_tab_updates))
+                            .wrap(from_fn(bearer_auth_middleware))
+                            .route("", web::get().to(get_updates)),
                     )
                     .service(
                         web::resource("/host_branding").route(web::get().to(get_host_branding)),

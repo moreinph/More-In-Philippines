@@ -6,6 +6,7 @@ import ArticleIcon from "@mui/icons-material/Article";
 import TuneIcon from "@mui/icons-material/Tune";
 import MilitaryTechIcon from "@mui/icons-material/MilitaryTech";
 import PaletteIcon from "@mui/icons-material/Palette";
+import SystemUpdateAltOutlinedIcon from "@mui/icons-material/SystemUpdateAltOutlined";
 import { AuthContextRole } from "../Utils/AuthContext";
 
 /**
@@ -32,6 +33,7 @@ export const TAB_ORDER = [
   "tab_permissions",
   "badge",
   "branding",
+  "updates",
 ] as const;
 
 export type TabKey = (typeof TAB_ORDER)[number];
@@ -52,6 +54,7 @@ export const TAB_META: Record<TabKey, { label: string; icon: React.ReactNode; pa
   },
   badge: { label: "My Badge", icon: <MilitaryTechIcon />, path: "/host/badge" },
   branding: { label: "Branding", icon: <PaletteIcon />, path: "/host/branding" },
+  updates: { label: "Updates", icon: <SystemUpdateAltOutlinedIcon />, path: "/host/updates" },
 };
 
 /**
@@ -65,7 +68,8 @@ export const TAB_META: Record<TabKey, { label: string; icon: React.ReactNode; pa
  * creation; editing this very matrix), so they are deliberately never Host-configurable and are
  * excluded from the TabPermissionsEditor grid (see TabPermissionsEditor.tsx). `branding` joins them because it sets
  * the product name, palette and logo for the whole instance, including the pages shown before
- * anyone logs in -- that is the deployment's identity, not casework.
+ * anyone logs in -- that is the deployment's identity, not casework. `updates` joins them because it shows
+ * the server's version and how to update it, which only whoever runs the server can act on.
  *
  * `"super_admin"` below is the browser's own context key for the Host (`AuthContextRole`), not the "Host"
  * product/UI term and no longer the role value on the wire: since stage C the server stores and mints `host`,
@@ -81,6 +85,7 @@ export const TAB_ELIGIBILITY: Record<TabKey, readonly AuthContextRole[]> = {
   accounts: ["super_admin"],
   tab_permissions: ["super_admin"],
   branding: ["super_admin"],
+  updates: ["super_admin"],
 };
 
 /** Tab keys that are Host-configurable per role (i.e. not Super-Admin-only). Drives the

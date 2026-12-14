@@ -16,6 +16,7 @@ pub const TAB_LOGS: &str = "logs";
 pub const TAB_TAB_PERMISSIONS: &str = "tab_permissions";
 pub const TAB_BADGE: &str = "badge";
 pub const TAB_BRANDING: &str = "branding";
+pub const TAB_UPDATES: &str = "updates";
 
 /// Fixed, code-defined universe of dashboard tab keys. The DB stores `enabled` per
 /// (role, tab_key); the set of valid keys itself is not admin-editable.
@@ -27,6 +28,7 @@ pub const VALID_TAB_KEYS: &[&str] = &[
     TAB_TAB_PERMISSIONS,
     TAB_BADGE,
     TAB_BRANDING,
+    TAB_UPDATES,
 ];
 
 /// Roles the tab matrix has a column for, in their stored form. Test-only on purpose: production code asks
@@ -49,6 +51,9 @@ pub const VALID_TAB_ROLES: &[&str] = &["host", "paralegal"];
 /// deployment's identity rather than casework, and a persona that can restyle every client's
 /// view of the firm is holding a different kind of authority than one screening applications.
 ///
+/// `updates` is host-only too: it shows which version the whole server runs and that it is out of date,
+/// which only the person who can update the server has any use for.
+///
 /// MUST be kept in sync with the frontend ceiling at
 /// `webrtc/src/components/SuperAdmin/tabCatalog.tsx` (`TAB_ELIGIBILITY`) -- see
 /// `src/__tests__/hostdashboard/tabEligibility.parity.test.ts`. One entry per line so that
@@ -66,6 +71,7 @@ pub const TAB_ELIGIBILITY: &[(&str, &[&str])] = &[
     (TAB_ACCOUNTS, &["host"]),
     (TAB_TAB_PERMISSIONS, &["host"]),
     (TAB_BRANDING, &["host"]),
+    (TAB_UPDATES, &["host"]),
 ];
 
 /// Whether `role` is even ELIGIBLE for `tab_key` under the ceiling. This is checked before the
@@ -188,6 +194,13 @@ mod tests {
         assert!(TAB_ELIGIBILITY
             .iter()
             .all(|(tab, _)| *tab != "github_config"));
+    }
+
+    #[test]
+    fn updates_tab_is_host_only() {
+        assert!(VALID_TAB_KEYS.contains(&TAB_UPDATES));
+        assert!(tab_eligible(TAB_UPDATES, "host"));
+        assert!(!tab_eligible(TAB_UPDATES, "paralegal"));
     }
 
     #[test]
