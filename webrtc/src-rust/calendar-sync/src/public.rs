@@ -309,6 +309,38 @@ mod tests {
         assert!(!is_allowed(&to_http));
     }
 
+    /// Needs internet: `cargo test -p calendar-sync -- --ignored real_public`. The hardened client
+    /// (custom resolver, https only, no proxy) has to work for a genuine calendar, not only refuse
+    /// bad ones.
+    #[tokio::test]
+    #[ignore = "needs internet"]
+    async fn real_public_calendar_syncs_through_the_hardened_client() {
+        use crate::mapping::{SourceKind, SourceUrl};
+        use crate::store::MemoryStore;
+
+        let url = "https://www.officeholidays.com/ics/philippines";
+        let response = public_client().get(url).send().await.unwrap();
+        let status = response.status();
+        assert!(status.is_success(), "got {status}");
+        assert!(!response.bytes().await.unwrap().is_empty());
+
+        let config = SourceConfig::new(
+            "holidays",
+            SourceKind::Ics,
+            SourceUrl::new(url),
+            1,
+            "Asia/Manila",
+        )
+        .unwrap();
+        let store = MemoryStore::new();
+        sync_public(&config, &store).await.unwrap();
+        // The same calendar again changes nothing, whether the server answers 304 or resends it.
+        match sync_public(&config, &store).await.unwrap() {
+            SyncOutcome::NotModified => {}
+            SyncOutcome::Updated { changes } => assert!(changes.is_empty()),
+        }
+    }
+
     #[tokio::test]
     async fn a_name_that_resolves_to_loopback_cannot_connect() {
         // `localhost` has a dot-less name that check_url already refuses, so go straight to

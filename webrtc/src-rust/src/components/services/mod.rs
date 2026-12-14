@@ -16,6 +16,7 @@ pub mod challenge_sweeper;
 pub mod chunk_store;
 pub mod claim_code;
 pub mod evidence_keys;
+pub mod external_calendar;
 pub mod gcs_signer;
 pub mod guest_link;
 pub mod host_registration;
