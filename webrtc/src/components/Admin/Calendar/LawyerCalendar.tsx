@@ -73,7 +73,7 @@ export interface BookingResponse {
   end_time: string;
   status: 'booked' | 'unavailable';
   reason: string | null;
-  event_type?: 'unavailable' | 'note' | null;
+  event_type?: 'unavailable' | 'note' | 'external' | null;
   title?: string | null;
   description?: string | null;
 }
@@ -98,7 +98,7 @@ interface SelectedEvent {
   /** True only for API-sourced 'unavailable'/'note' rows — the lawyer's own editable events. */
   canModify: boolean;
   status: string;
-  eventType: 'unavailable' | 'note';
+  eventType: 'unavailable' | 'note' | 'external';
 }
 
 const PUBLISHED_BOOKING_IDS_KEY = 'autodrafter.publishedBookingIds';
@@ -496,7 +496,14 @@ const LawyerCalendar: React.FC = () => {
    *  Shared by the detail modal's Edit/Delete gate and the grid's drag gate,
    *  so the two can never disagree about which events are actually movable. */
   const isEditableEvent = useCallback(
-    (event: CalendarEvent) => event.status === 'unavailable' && (event.source ?? 'api') === 'api',
+    // A time synced from the lawyer's connected calendar is owned by that calendar: moving or
+    // deleting it here would be undone on the next sync, and its negative id names no row the
+    // unavailable-slot endpoints could change.
+    (event: CalendarEvent) =>
+      event.status === 'unavailable' &&
+      (event.source ?? 'api') === 'api' &&
+      event.event_type !== 'external' &&
+      event.id > 0,
     []
   );
 
@@ -594,7 +601,8 @@ const LawyerCalendar: React.FC = () => {
     setEditingEventId(target.eventId);
     setEventTitle(target.title);
     setEventDescription(target.description ?? '');
-    setEventType(target.eventType);
+    // A synced 'external' row is never editable (isEditableEvent), so it never reaches here.
+    setEventType(target.eventType === 'external' ? 'unavailable' : target.eventType);
     setSelectedStartDate(start);
     setSelectedEndDate(end);
     setIsWholeDay(false);
@@ -998,7 +1006,11 @@ const LawyerCalendar: React.FC = () => {
               {
                 label: 'Type',
                 value:
-                  selectedEvent.eventType === 'note' ? 'Personal Note' : 'Unavailable',
+                  selectedEvent.eventType === 'note'
+                    ? 'Personal Note'
+                    : selectedEvent.eventType === 'external'
+                      ? 'From your connected calendar'
+                      : 'Unavailable',
               },
               {
                 // The backend's `status` field is booking-machinery, not a user-facing label —

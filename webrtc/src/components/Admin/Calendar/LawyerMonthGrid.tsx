@@ -38,7 +38,8 @@ function eventLabel(e: CalendarEvent): string {
   // fabricate or guess it. Fall back to the real reason text, or a bare
   // status word.
   if (e.status === 'booked') return 'Booked';
-  return e.reason || (e.event_type === 'note' ? 'Note' : 'Unavailable');
+  // `title` first, like the week view: a synced calendar's rows carry only a title.
+  return e.title || e.reason || (e.event_type === 'note' ? 'Note' : 'Unavailable');
 }
 
 function isSameDay(a: Date, b: Date) {

@@ -166,6 +166,29 @@ describe("Schedule tab: week planner", () => {
     expect(await screen.findByText("Cancel Unavailable Slot")).toBeInTheDocument();
   });
 
+  // Synced from the lawyer's connected calendar: that calendar owns it, so nothing here may
+  // move or delete it, and its negative id names no row the edit endpoints could change.
+  it("shows a time from a connected calendar with its title, and offers no Edit or Delete", async () => {
+    const synced = {
+      id: -7, client_id: null, start_time: at(0, 16), end_time: at(0, 17), status: "unavailable",
+      reason: null, event_type: "external", title: "Office calendar", description: null,
+    };
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === "/db_api/lawyer_unavailable_slots") return Promise.resolve({ data: [...SLOTS, synced] });
+      if (url === "/db_api/lawyer_bookings") return Promise.resolve({ data: BOOKINGS });
+      return Promise.resolve({ data: [] });
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Office calendar, Unavailable/ }));
+
+    const panel = selectedPanel();
+    expect(within(panel).getByText(/From your connected calendar/)).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(panel).queryByText(/Drag it/)).toBeNull();
+    expect(mockedApi.patch).not.toHaveBeenCalled();
+  });
+
   it("counts the week's bookings and blocked hours in the tiles", async () => {
     renderPage();
     await screen.findByRole("button", { name: /Ramon Bautista, Booked/ });
