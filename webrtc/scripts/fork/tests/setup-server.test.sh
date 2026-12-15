@@ -101,8 +101,13 @@ run_srv() {
 test_runs_standalone_without_lib_sh_and_hands_off_to_install_sh() {
   local reg="ghcr.io/firmc/moreinlaw"
   make_bundle_tar "$reg"
-  run_srv "" "$reg" || { fail "$(cat "$T/out")"; return 1; }
-  called '^docker login ghcr\.io$' || { fail "did not run docker login: $(calls)"; return 1; }
+  run_srv $'firmc-bot\nghp_readonly123\n' "$reg" || { fail "$(cat "$T/out")"; return 1; }
+  out_has 'does not accept your account password' || { fail "missing password warning: $(cat "$T/out")"; return 1; }
+  out_has 'read:packages' || { fail "missing scope guidance: $(cat "$T/out")"; return 1; }
+  out_has 'hidden as you type' || { fail "missing hidden-input note: $(cat "$T/out")"; return 1; }
+  called '^docker login ghcr\.io -u firmc-bot --password-stdin$' || { fail "did not run docker login: $(calls)"; return 1; }
+  grep -qx 'ghp_readonly123' "$T/login-stdin" || { fail "token not piped to stdin"; return 1; }
+  ! called 'ghp_readonly123' || { fail "token leaked into argv: $(calls)"; return 1; }
   called '^docker pull -q ghcr\.io/firmc/moreinlaw/setup:latest$' || { fail "did not pull setup:latest: $(calls)"; return 1; }
   called '^INSTALL_HANDOFF$' || { fail "did not hand off to install.sh: $(calls)"; return 1; }
   out_has 'unpacked v0.9.23-firmc.1' || fail "$(cat "$T/out")"
@@ -135,7 +140,7 @@ test_refuses_to_overwrite_an_already_installed_server() {
   local reg="ghcr.io/firmc/moreinlaw"
   make_bundle_tar "$reg"
   echo "AR_HOST=$reg" >"$T/srv/.env.deploy"
-  if run_srv "" "$reg"; then fail "overwrote existing install"; return 1; fi
+  if run_srv $'firmc-bot\nghp_readonly123\n' "$reg"; then fail "overwrote existing install"; return 1; fi
   if ! { out_has 'already installed' && out_has 'update.sh'; }; then fail "$(cat "$T/out")"; return 1; fi
 }
 
