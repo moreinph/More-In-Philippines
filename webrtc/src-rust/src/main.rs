@@ -714,6 +714,7 @@ async fn main() -> std::io::Result<()> {
                     .configure(crate::components::api::lawyer_verification::configure)
                     .configure(crate::components::api::profile_display_name::configure)
                     .configure(crate::components::api::calendar_sources::configure)
+                    .configure(crate::components::api::configure_calendar_write_target)
                     .configure(crate::components::api::profile_practice_details::configure)
                     .configure(crate::components::api::account_sessions::configure)
                     // Client-reported room activity (recording + document actions). Bearer
