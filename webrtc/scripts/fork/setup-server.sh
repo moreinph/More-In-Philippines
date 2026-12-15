@@ -162,16 +162,44 @@ registry_step() {
   fi
 
   if ! docker_has_host "$host"; then
+    has_tty || stop "not signed in to $host" "sudo docker login $host" "" "$RUN_AGAIN"
+    local user="" secret="" token_label="Token or password"
     case "$host" in
       ghcr.io)
-        detail "sign in with your GitHub username and a classic read-only token (read:packages):" ;;
+        detail "GitHub does not accept your account password here; use a read-only classic personal access token instead."
+        detail "Create one at https://github.com/settings/tokens/new with only the read:packages scope."
+        printf '%*sGitHub username: ' "$RESULT_COL" '' >&2
+        IFS= read -r user || {
+          echo >&2
+          stop "sign-in to $host cancelled" "run it again and enter your GitHub username and read:packages token" "" "$RUN_AGAIN"
+        }
+        token_label="Personal access token"
+        ;;
       registry.digitalocean.com)
-        detail "sign in with a read-only DigitalOcean API token as both username and password:" ;;
+        detail "Sign in with a read-only DigitalOcean API token:"
+        token_label="DigitalOcean API token"
+        ;;
       *)
-        detail "sign in to $host with a read-only account or token:" ;;
+        detail "Sign in to $host with a read-only account or token:"
+        printf '%*sUsername: ' "$RESULT_COL" '' >&2
+        IFS= read -r user || {
+          echo >&2
+          stop "sign-in to $host cancelled" "run it again and enter your username and read-only token" "" "$RUN_AGAIN"
+        }
+        ;;
     esac
-    has_tty || stop "not signed in to $host" "sudo docker login $host" "" "$RUN_AGAIN"
-    docker login "$host" ||
+    printf '%*s%s (hidden as you type): ' "$RESULT_COL" '' "$token_label" >&2
+    IFS= read -rs secret || {
+      echo >&2
+      stop "sign-in to $host cancelled" "run it again and enter your read-only token" "" "$RUN_AGAIN"
+    }
+    echo >&2
+    user="${user%$'\r'}"
+    secret="${secret%$'\r'}"
+    [[ $host == registry.digitalocean.com ]] && user="$secret"
+    [[ -n $user && -n $secret ]] ||
+      stop "username or token was empty" "run it again and enter your credentials" "" "$RUN_AGAIN"
+    printf '%s\n' "$secret" | docker login "$host" -u "$user" --password-stdin ||
       stop "sign-in to $host failed" "check your username and read-only token, then run it again" "" "$RUN_AGAIN"
     chmod 600 "$(docker_config_file)" 2>/dev/null || true
   fi
