@@ -12,6 +12,8 @@ pub mod booking_reminder;
 pub mod brand_icon;
 pub mod brand_palette;
 pub mod bug_log;
+#[cfg(feature = "sync")]
+pub mod calendar_writeback;
 pub mod challenge_sweeper;
 pub mod chunk_store;
 pub mod claim_code;

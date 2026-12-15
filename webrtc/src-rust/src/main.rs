@@ -447,6 +447,13 @@ async fn main() -> std::io::Result<()> {
     // Reads each lawyer's connected calendar links into busy blocks (external_blocks). Always on:
     // with no sources it is one cheap query a minute.
     start_external_calendar_worker(pool.clone());
+    // Two-way sync: writes each opted-in lawyer's bookings into the calendar they connected.
+    // Compiled in only with `--features sync`, and still does nothing until a lawyer connects one.
+    #[cfg(feature = "sync")]
+    crate::components::services::calendar_writeback::start_calendar_writeback_worker(
+        pool.clone(),
+        event_hub.clone(),
+    );
     // Tells the Host a newer release exists; only a firm's own server on a release build runs it.
     start_release_check_worker(pool.clone());
     // These two destroy data irreversibly, so each is opt-in (`*_ENABLED=true`) and logs

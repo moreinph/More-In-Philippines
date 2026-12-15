@@ -7,6 +7,12 @@ name = "src-rust"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Two-way calendar sync: writes a lawyer's own bookings into a calendar they authorised
+# (services/calendar_writeback.rs, api/calendar_write_target.rs). Off by default so a plain build
+# contains no code that can change anything outside MoreInLaw; CI also tests with it on.
+sync = ["calendar-sync/sync"]
+
 [dependencies]
 
 # ACTIX DEPENDENCIES
