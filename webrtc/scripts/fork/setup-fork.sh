@@ -25,22 +25,48 @@ label() { printf '  %s%-10s%s %s\n' "$C_BOLD" "$1:" "$C_RESET" "$2"; }
 
 has_tty() { [[ -t 0 || -n "${SETUP_FORK_ASSUME_TTY:-}" ]]; }
 
+term_cols() {
+  local c=""
+  [[ -t 1 ]] && c=$(tput cols 2>/dev/null || true)
+  [[ $c =~ ^[0-9]+$ && $c -ge 40 ]] || c="${COLUMNS:-80}"
+  [[ $c =~ ^[0-9]+$ && $c -ge 40 ]] || c=80
+  echo "$c"
+}
+
+# Prints one single-line spinner update truncated to terminal width so \r never wraps and spams.
+spin_print() {
+  local pad="$1" frame="$2" text="$3" mins="$4" secs="$5" cols="$6"
+  local suffix max
+  suffix=$(printf ' (%dm %02ds)' "$mins" "$secs")
+  # Reserve space for the spinner glyph (up to 2 cells in ambiguous-width fonts) and a 1-col right margin.
+  max=$((cols - RESULT_COL - 4 - ${#suffix}))
+  if (( max < 10 )); then
+    printf '\r\033[K%s%s%s' "$pad" "$frame" "$suffix"
+    return
+  fi
+  if (( ${#text} > max )); then
+    text="${text:0:$((max - 3))}..."
+  fi
+  printf '\r\033[K%s%s %s%s' "$pad" "$frame" "$text" "$suffix"
+}
+
 # Runs a command in the background with a rotating square spinner while stdout is a terminal.
 # Usage: spin_run <label> <out_file> <cmd...>
 spin_run() {
   local msg="$1" out_file="$2"; shift 2
   local -a frames=('◰' '◳' '◲' '◱')
-  local pad pid rc=0 i=0 start_ts=$SECONDS elapsed mins secs
+  local pad pid rc=0 i=0 start_ts=$SECONDS elapsed mins secs cols=80
   pad=$(printf '%*s' "$RESULT_COL" '')
   set +e
   "$@" >"$out_file" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     if [[ -t 1 ]]; then
+      (( i % 5 == 0 )) && cols=$(term_cols)
       elapsed=$((SECONDS - start_ts))
       mins=$((elapsed / 60))
       secs=$((elapsed % 60))
-      printf '\r\033[K%s%s %s (%dm %02ds)' "$pad" "${frames[$((i % 4))]}" "$msg" "$mins" "$secs"
+      spin_print "$pad" "${frames[$((i % 4))]}" "$msg" "$mins" "$secs" "$cols"
       i=$((i + 1))
     fi
     sleep 0.2 2>/dev/null || sleep 1
@@ -150,13 +176,33 @@ docker_has_host() {
 }
 
 run_docker_login() {
-  local host="$1"
-  local login_runner=(docker)
-  # Windows Git Bash (mintty) needs winpty so docker.exe sees an interactive console.
-  if [[ $(uname -s) == MINGW* || $(uname -s) == MSYS* ]] && command -v winpty >/dev/null; then
-    login_runner=(winpty docker)
-  fi
-  "${login_runner[@]}" login "$host"
+  local host="$1" user="" secret="" token_label="Token or password"
+  case "$host" in
+    ghcr.io)
+      detail "GitHub does not accept your account password here; use a classic personal access token instead."
+      detail "Create one at https://github.com/settings/tokens/new with the write:packages scope."
+      printf '%*sGitHub username: ' "$RESULT_COL" '' >&2
+      IFS= read -r user || { echo >&2; return 1; }
+      token_label="Personal access token"
+      ;;
+    registry.digitalocean.com)
+      detail "Sign in with a DigitalOcean API token (read+write):"
+      token_label="DigitalOcean API token"
+      ;;
+    *)
+      detail "Sign in to $host:"
+      printf '%*sUsername: ' "$RESULT_COL" '' >&2
+      IFS= read -r user || { echo >&2; return 1; }
+      ;;
+  esac
+  printf '%*s%s (hidden as you type): ' "$RESULT_COL" '' "$token_label" >&2
+  IFS= read -rs secret || { echo >&2; return 1; }
+  echo >&2
+  user="${user%$'\r'}"
+  secret="${secret%$'\r'}"
+  [[ $host == registry.digitalocean.com ]] && user="$secret"
+  [[ -n $user && -n $secret ]] || return 1
+  printf '%s\n' "$secret" | docker login "$host" -u "$user" --password-stdin
 }
 
 repo_step() {
@@ -394,16 +440,8 @@ registry_step() {
   fi
   if ! docker_has_host "$host"; then
     has_tty || stop "not signed in to $host" "$(login_cmd "$host")" "" "$RUN_AGAIN"
-    case "$host" in
-      ghcr.io)
-        detail "sign in with your GitHub username and a classic personal access token (write:packages):" ;;
-      registry.digitalocean.com)
-        detail "sign in with your DigitalOcean API token as both username and password:" ;;
-      *)
-        detail "not signed in yet; signing in now:" ;;
-    esac
     run_docker_login "$host" ||
-      stop "sign-in to $host failed" "check your username and token or password, then run it again" "" "$RUN_AGAIN"
+      stop "sign-in to $host failed" "check your username and token, then run it again" "" "$RUN_AGAIN"
   fi
   ok "signed in to $host"
 }
@@ -521,7 +559,7 @@ publish_step() {
     detail "building and uploading $PUBLISHED_TAG (this takes a few minutes)..."
   fi
 
-  local pub_rc=0 pub_pid last_seen="" phase line start_ts=$SECONDS elapsed mins secs spin_i=0
+  local pub_rc=0 pub_pid last_seen="" phase line start_ts=$SECONDS elapsed mins secs spin_i=0 cols=80
   local -a spin=('◰' '◳' '◲' '◱')
   local pad
   pad=$(printf '%*s' "$RESULT_COL" '')
@@ -540,12 +578,13 @@ publish_step() {
       fi
     fi
     if [[ -t 1 ]]; then
+      (( spin_i % 5 == 0 )) && cols=$(term_cols)
       elapsed=$((SECONDS - start_ts))
       mins=$((elapsed / 60))
       secs=$((elapsed % 60))
       local label_text="${last_seen#==> }"
       [[ -n $label_text ]] || label_text="starting build..."
-      printf '\r\033[K%s%s %s (%dm %02ds)' "$pad" "${spin[$((spin_i % 4))]}" "$label_text" "$mins" "$secs"
+      spin_print "$pad" "${spin[$((spin_i % 4))]}" "$label_text" "$mins" "$secs" "$cols"
       spin_i=$((spin_i + 1))
     fi
     sleep 0.2 2>/dev/null || sleep 1
