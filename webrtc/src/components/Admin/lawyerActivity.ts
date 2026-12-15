@@ -13,6 +13,7 @@ import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
 import MeetingRoomOutlinedIcon from '@mui/icons-material/MeetingRoomOutlined';
 import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
 import PaymentsOutlinedIcon from '@mui/icons-material/PaymentsOutlined';
+import SyncProblemOutlinedIcon from '@mui/icons-material/SyncProblemOutlined';
 import type { ActivityRowModel } from '../Client/ActivityPanel';
 import type { NotificationTone } from '../Client/notificationPresentation';
 import type { LawyerNotification, LawyerNotificationKind } from './useLawyerNotifications';
@@ -28,6 +29,7 @@ export const LAWYER_KIND_TONE: Record<LawyerNotificationKind, NotificationTone> 
   reminder: 'warning',
   payment: 'success',
   room: 'warning',
+  calendar: 'warning',
 };
 
 export const LAWYER_KIND_ICON: Record<LawyerNotificationKind, SvgIconComponent> = {
@@ -40,6 +42,7 @@ export const LAWYER_KIND_ICON: Record<LawyerNotificationKind, SvgIconComponent> 
   reminder: EventOutlinedIcon,
   payment: PaymentsOutlinedIcon,
   room: MeetingRoomOutlinedIcon,
+  calendar: SyncProblemOutlinedIcon,
 };
 
 /**

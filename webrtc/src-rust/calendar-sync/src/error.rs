@@ -64,6 +64,20 @@ pub enum Error {
     Target { status: Option<u16> },
 }
 
+#[cfg(feature = "sync")]
+impl Error {
+    /// True when a write target refused our credential (revoked, expired or wrong), which pauses
+    /// outbound sync instead of retrying (FR-32).
+    pub fn is_credential_rejected(&self) -> bool {
+        matches!(
+            self,
+            Error::Target {
+                status: Some(401 | 403)
+            }
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

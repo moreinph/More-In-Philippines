@@ -11,7 +11,7 @@ import RefreshIcon from "@mui/icons-material/Refresh";
 import { extractApiError, extractApiErrorCode } from "../../Utils/apiClient";
 import { getUserTimeZone } from "../../Calendar/timezone";
 import {
-  addCalendarSource, listCalendarSources, removeCalendarSource, type CalendarSource,
+  addCalendarSource, listCalendarSources, removeCalendarSource, type CalendarFormat, type CalendarSource,
 } from "../calendarSourcesApi";
 import { sourceStatus } from "../calendarSourceStatus";
 
@@ -26,6 +26,30 @@ const labelSx = {
   fontSize: "0.75rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.5,
   color: "text.secondary",
 } as const;
+
+const LINK_HELP: Record<CalendarFormat, { placeholder: string; help: string }> = {
+  ics: {
+    placeholder: "https://calendar.google.com/calendar/ical/…/basic.ics",
+    help:
+      "Use the calendar's iCal (.ics) link. In Google Calendar: Settings → your calendar → " +
+      "\"Secret address in iCal format\". In Outlook: Settings → Calendar → Shared calendars → " +
+      "Publish a calendar → ICS. Keep this link private: anyone who has it can see your calendar.",
+  },
+  csv: {
+    placeholder: "https://example.com/appointments.csv",
+    help:
+      "A link to a spreadsheet saved as CSV, one appointment per row, with columns named start and end " +
+      "(id, title and timezone are optional). Keep this link private.",
+  },
+  json: {
+    placeholder: "https://example.com/api/appointments",
+    help:
+      "A link that returns a JSON list of appointments, each with start and end (id, title and timezone " +
+      "are optional). Ask your website's developer for it. Keep this link private.",
+  },
+};
+
+const FORMAT_CHIP: Partial<Record<CalendarFormat, string>> = { csv: "CSV", json: "JSON" };
 
 /** `Intl.supportedValuesOf` is newer than the TypeScript lib this project targets. */
 function timeZones(own: string): string[] {
@@ -43,8 +67,10 @@ interface Props {
 }
 
 /**
- * Lets a lawyer connect the calendar they already keep (Google Calendar, Outlook, a firm's
- * website). MoreInLaw reads it every few minutes and blocks those times for bookings.
+ * Lets a lawyer connect the calendar they already keep (Google Calendar, Outlook, or a spreadsheet
+ * or appointment list on a firm's website, as an ICS, CSV or JSON link). MoreInLaw reads it every
+ * few minutes and blocks those times for bookings. A link in the wrong format shows a sync warning
+ * on the calendar instead of blocking any time.
  * Shared by Profile → Calendars and the Schedule page's "Add calendar" dialog.
  */
 export default function ConnectedCalendars({ onChange, hideIntro = false }: Props) {
@@ -58,6 +84,7 @@ export default function ConnectedCalendars({ onChange, hideIntro = false }: Prop
   const [label, setLabel] = useState("");
   const [timezone, setTimezone] = useState(ownZone);
   const [detail, setDetail] = useState<"busy" | "full">("busy");
+  const [format, setFormat] = useState<CalendarFormat>("ics");
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
 
@@ -125,6 +152,7 @@ export default function ConnectedCalendars({ onChange, hideIntro = false }: Prop
         label: label.trim() || undefined,
         timezone,
         detail,
+        format,
       });
       lastSeenSync.current.set(created.id, created.last_ok_at);
       setSources((prev) => [...(prev ?? []), created]);
@@ -132,6 +160,7 @@ export default function ConnectedCalendars({ onChange, hideIntro = false }: Prop
       setUrl("");
       setLabel("");
       setDetail("busy");
+      setFormat("ics");
     } catch (e: unknown) {
       setAddError(
         extractApiErrorCode(e) === "calendar_limit"
@@ -218,6 +247,9 @@ export default function ConnectedCalendars({ onChange, hideIntro = false }: Prop
                               label={s.detail === "full" ? "Shows titles" : "Busy only"}
                               variant="outlined"
                             />
+                            {FORMAT_CHIP[s.format] && (
+                              <Chip size="small" label={FORMAT_CHIP[s.format]} variant="outlined" />
+                            )}
                           </Stack>
                           <Typography variant="body2" color="text.secondary" sx={{ wordBreak: "break-all" }}>
                             {s.host ?? "Calendar link"} · {s.timezone}
@@ -265,19 +297,26 @@ export default function ConnectedCalendars({ onChange, hideIntro = false }: Prop
             <Typography sx={{ ...labelSx, mb: 1 }}>Add a calendar</Typography>
             <Stack spacing={2}>
               <TextField
+                select
+                size="small"
+                label="Format"
+                value={format}
+                onChange={(e) => setFormat(e.target.value as CalendarFormat)}
+              >
+                <MenuItem value="ics">Calendar link (ICS): Google Calendar, Outlook</MenuItem>
+                <MenuItem value="csv">Spreadsheet (CSV)</MenuItem>
+                <MenuItem value="json">Appointment list (JSON)</MenuItem>
+              </TextField>
+              <TextField
                 size="small"
                 label="Calendar link"
-                placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"
+                placeholder={LINK_HELP[format].placeholder}
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 required
                 fullWidth
                 autoComplete="off"
-                helperText={
-                  "Use the calendar's iCal (.ics) link. In Google Calendar: Settings → your calendar → " +
-                  "\"Secret address in iCal format\". In Outlook: Settings → Calendar → Shared calendars → " +
-                  "Publish a calendar → ICS. Keep this link private: anyone who has it can see your calendar."
-                }
+                helperText={LINK_HELP[format].help}
               />
               <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
                 <TextField

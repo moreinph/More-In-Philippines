@@ -27,6 +27,7 @@ const source = (over: Partial<CalendarSource> = {}): CalendarSource => ({
   host: 'calendar.google.com',
   timezone: 'Asia/Manila',
   detail: 'busy',
+  format: 'ics',
   enabled: true,
   last_attempt_at: minutesAgo(3),
   last_ok_at: minutesAgo(3),
@@ -90,12 +91,45 @@ describe('CalendarSourcesCard', () => {
         label: undefined,
         timezone: 'Asia/Manila',
         detail: 'busy',
+        format: 'ics',
       }),
     );
     expect(await screen.findByText(/Waiting for the first sync/)).toBeInTheDocument();
     // The link is never shown back, only the host.
     expect(screen.queryByText(/private-abc/)).toBeNull();
     expect((screen.getByLabelText(/Calendar link/) as HTMLInputElement).value).toBe('');
+  });
+
+  it('sends the chosen format when connecting a spreadsheet', async () => {
+    mockedApi.get.mockResolvedValue({ data: [] });
+    mockedApi.post.mockResolvedValue({ data: source({ id: 9, format: 'csv' }) });
+    render(<CalendarSourcesCard />);
+    await screen.findByText(/No calendars connected yet/);
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: /Format/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /Spreadsheet \(CSV\)/ }));
+    expect(screen.getByText(/spreadsheet saved as CSV/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Calendar link/), {
+      target: { value: 'https://example.com/appointments.csv' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect calendar' }));
+
+    await waitFor(() =>
+      expect(mockedApi.post).toHaveBeenCalledWith(
+        '/api/calendar_sources',
+        expect.objectContaining({ url: 'https://example.com/appointments.csv', format: 'csv' }),
+      ),
+    );
+  });
+
+  it('labels a CSV calendar, and no label for ICS', async () => {
+    mockedApi.get.mockResolvedValue({
+      data: [source(), source({ id: 5, label: 'Sheet', format: 'csv' })],
+    });
+    render(<CalendarSourcesCard />);
+    expect(await screen.findByText('Sheet')).toBeInTheDocument();
+    expect(screen.getAllByText('CSV')).toHaveLength(1);
+    expect(screen.queryByText('ICS')).toBeNull();
   });
 
   it('says how many calendars are allowed when the limit is reached', async () => {

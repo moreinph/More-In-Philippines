@@ -309,7 +309,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unsupported_kind_is_an_error_and_stores_nothing() {
+    async fn ics_body_read_as_csv_is_an_error_and_stores_nothing() {
         let server = MockServer::start().await;
         let store = MemoryStore::new();
         serve(&server, &[A], "\"v1\"").await;
@@ -321,5 +321,32 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Parse { format: "csv", .. }), "{err:?}");
         assert!(store.load_blocks("website").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn csv_source_syncs_end_to_end() {
+        let server = MockServer::start().await;
+        let store = MemoryStore::new();
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "id,start,end\n\
+                 a,2026-12-10 09:00,2026-12-10 10:00\n\
+                 b42.morein.ph@moreinlaw,2026-12-10 11:00,2026-12-10 12:00\n",
+            ))
+            .mount(&server)
+            .await;
+        let mut cfg = config(&server);
+        cfg.kind = SourceKind::Csv;
+
+        sync_source_at(&client(), &cfg, &store, now())
+            .await
+            .unwrap();
+        let blocks = store.load_blocks("website").await.unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].external_id, "a");
+        assert_eq!(
+            blocks[0].start,
+            Utc.with_ymd_and_hms(2026, 12, 10, 1, 0, 0).unwrap()
+        );
     }
 }

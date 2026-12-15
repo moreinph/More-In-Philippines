@@ -4,7 +4,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::event::ExternalEvent;
 use crate::mapping::{DetailLevel, SourceConfig, SourceKind};
 use crate::origin::is_moreinlaw_origin;
@@ -12,7 +12,10 @@ use crate::origin::is_moreinlaw_origin;
 /// Separates a source UID from the original start of one occurrence of a recurring event.
 pub const OCCURRENCE_SEP: char = '#';
 
+pub mod csv;
 pub mod ics;
+pub mod json;
+pub(crate) mod record;
 
 /// Turns one source's raw bytes into events
 pub trait ReadSource {
@@ -53,14 +56,8 @@ pub fn base_uid(external_id: &str) -> &str {
 pub fn read(bytes: &[u8], config: &SourceConfig, now: DateTime<Utc>) -> Result<Vec<ExternalEvent>> {
     match config.kind {
         SourceKind::Ics => ics::IcsSource.parse_at(bytes, config, now),
-        SourceKind::Csv => Err(Error::Parse {
-            format: "csv",
-            reason: "reader not available yet",
-        }),
-        SourceKind::Json => Err(Error::Parse {
-            format: "json",
-            reason: "reader not available yet",
-        }),
+        SourceKind::Csv => csv::CsvSource.parse_at(bytes, config, now),
+        SourceKind::Json => json::JsonSource.parse_at(bytes, config, now),
     }
 }
 

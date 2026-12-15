@@ -16,6 +16,8 @@ pub mod badge;
 pub mod blossom;
 pub mod bug_testing;
 pub mod calendar_sources;
+#[cfg(feature = "sync")]
+pub mod calendar_write_target;
 pub mod chat;
 pub mod chat_gate;
 pub mod guest_links;
@@ -55,3 +57,12 @@ pub mod user_deletion;
 pub mod user_invites;
 pub mod vd_bugs;
 pub mod vd_chunk;
+
+/// Registers `/calendar_write_target` in a `sync` build and nothing otherwise, so one call site in
+/// `main.rs` serves both builds and the plain build has no route that can write to a calendar.
+pub fn configure_calendar_write_target(cfg: &mut actix_web::web::ServiceConfig) {
+    #[cfg(feature = "sync")]
+    calendar_write_target::configure(cfg);
+    #[cfg(not(feature = "sync"))]
+    let _ = cfg;
+}

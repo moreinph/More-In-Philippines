@@ -1,7 +1,7 @@
 # Database structure
 
 The PostgreSQL schema as it stands, table by table. Last checked against the database on
-2026-12-10, after `db/migrations/146_audit_logs_firm_categories.sql` (143 checked on 2026-12-09).
+2026-12-15, after `db/migrations/149_calendar_write_targets.sql` (146 checked on 2026-12-10).
 
 The source of truth is `webrtc/db/schema.sql` with every `db/migrations/*.sql` replayed on top, in
 the order `webrtc/scripts/deploy-migrate.sh` uses (`sort -V`). To re-check this document after a
@@ -1174,7 +1174,7 @@ into the shared Y.js editor by the in-session document picker.
 
 - PRIMARY KEY (id);
 - FOREIGN KEY (lawyer_id) → lawyer_profiles(user_id) ON DELETE CASCADE
-- CHECK `calendar_sources_kind_check`: kind = 'ics'
+- CHECK `calendar_sources_kind_check`: kind is 'ics', 'csv' or 'json' (the reader the worker uses)
 - CHECK `calendar_sources_detail_check`: detail_level is 'busy' or 'full'
 - CHECK `calendar_sources_label_check`: label is 1 to 60 characters
 - CHECK `calendar_sources_error_check`: last_error is NULL or one of unreachable, http, invalid, too_large, unsafe_url, storage, config
@@ -1220,6 +1220,68 @@ into the shared Y.js editor by the in-session document picker.
 > never collide with a `calendar_events` or `lawyer_time_slots` id. `title` and `link` are filled
 > only when the source's `detail_level` is 'full', and only the lawyer's own calendar returns
 > them; the public booking page gets times only.
+
+## **`calendar_write_targets`** - a calendar MoreInLaw writes a lawyer's bookings into
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| id | bigint | NOT NULL | nextval(seq) |
+| lawyer_id | integer | NOT NULL | |
+| kind | text | NOT NULL | 'caldav' |
+| credential_enc | bytea | NOT NULL | |
+| target_host | text | NOT NULL | |
+| state | text | NOT NULL | 'active' |
+| paused_reason | text | | |
+| wanted_at | timestamptz | NOT NULL | now() |
+| last_attempt_at | timestamptz | | |
+| last_ok_at | timestamptz | | |
+| last_error | text | | |
+| created_at | timestamptz | NOT NULL | now() |
+
+- PRIMARY KEY (id);
+- FOREIGN KEY (lawyer_id) → lawyer_profiles(user_id) ON DELETE CASCADE
+- UNIQUE (lawyer_id)
+- CHECK `calendar_write_targets_kind_check`: kind is 'caldav'
+- CHECK `calendar_write_targets_state_check`: state is 'active', 'paused' or 'removing'
+- CHECK `calendar_write_targets_paused_check`: paused_reason is set exactly when state is 'paused', and is 'auth' or 'config'
+- CHECK `calendar_write_targets_error_check`: last_error is NULL or one of auth, unreachable, http, rate_limited, invalid, too_large, storage, config
+- INDEX `ix_calendar_write_targets_due` on (last_attempt_at NULLS FIRST) WHERE state <> 'paused'
+
+> Note: two-way calendar sync, off until a lawyer connects a calendar. The worker writes the
+> lawyer's own bookings into it, so they appear in the firm's calendar without anyone copying
+> them by hand, and never edits or deletes an event it did not write. `credential_enc` holds the
+> calendar address, username and app password as `nonce || AES-256-GCM` under
+> `CHAT_ENCRYPTION_KEY`; the API shows only `target_host`. A rejected credential sets `state` to
+> 'paused' with `paused_reason` 'auth' and alerts the lawyer; reading the lawyer's calendar keeps
+> working, and connecting again clears the pause. 'removing' means the lawyer turned it off and
+> asked for MoreInLaw's events to be deleted from the calendar first. `wanted_at` is stamped
+> when one of the lawyer's bookings changes, so the worker runs this target soon instead of
+> waiting for its periodic pass; `last_attempt_at` is also how two replicas avoid running the
+> same target.
+
+## **`calendar_written_events`** - which calendar event each booking was written as
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| target_id | bigint | NOT NULL | |
+| booking_id | bigint | NOT NULL | |
+| remote_href | text | NOT NULL | |
+| etag | text | | |
+| start_time | timestamptz | NOT NULL | |
+| end_time | timestamptz | NOT NULL | |
+| title_hash | bigint | NOT NULL | |
+| link_hash | bigint | NOT NULL | |
+| gone_at_target | timestamptz | | |
+| updated_at | timestamptz | NOT NULL | now() |
+
+- PRIMARY KEY (target_id, booking_id)
+- FOREIGN KEY (target_id) → calendar_write_targets(id) ON DELETE CASCADE
+
+> Note: one row per booking written to a target, so a reschedule updates the same event and a
+> cancellation deletes it. `booking_id` is a `lawyer_time_slots` id with no foreign key on
+> purpose: when a booking row is deleted (deleting a user), this row must survive so the event
+> at the target can still be removed. `start_time`, `end_time` and the two hashes record what was
+> last written, as hashes so no title or link is stored here. `gone_at_target` is set when the
+> firm deleted the event; MoreInLaw then does not re-create it and alerts the lawyer once,
+> because cancelling a client's booking only happens in MoreInLaw.
 
 # Host-specific action tables
 ## **`affidavit_screening_submissions`** — lawyer verification submissions (affidavit, ID card, selfie), reviewed by the Host or a paralegal.
