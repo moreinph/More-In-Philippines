@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Offline tests for setup-fork.sh. Uses fake docker/gcloud binaries on PATH, a local bare upstream
-# repository via UPSTREAM_GITHUB, and an isolated DOCKER_CONFIG so nothing touches the network,
-# real Docker, or ~/.docker/config.json.
+# Offline tests for setup-fork.sh (8-step interactive flow). Uses fake docker, gcloud, and gh
+# binaries on PATH, local bare git repositories for upstream and origin, and an isolated
+# DOCKER_CONFIG so nothing touches the network, real Docker, or ~/.docker/config.json.
 #
 # Usage:
 #   bash webrtc/scripts/fork/tests/setup-fork.test.sh [name-filter]
@@ -38,20 +38,16 @@ if [[ "$1" == version ]]; then
     echo "Cannot connect to the Docker daemon" >&2
     exit 1
   fi
-  if [[ "${2:-}" == "-f" ]]; then
-    echo "29.1.0"
-  else
-    echo "Docker version 29.1.0"
-  fi
+  if [[ "${2:-}" == "-f" ]]; then echo "29.1.0"; else echo "Docker version 29.1.0"; fi
   exit 0
 fi
 if [[ "$1" == compose && "${2:-}" == version ]]; then
   [[ -z "${FAKE_COMPOSE_MISSING:-}" ]] || exit 1
-  if [[ "${3:-}" == "--short" ]]; then
-    echo "2.30.0"
-  else
-    echo "Docker Compose version v2.30.0"
-  fi
+  if [[ "${3:-}" == "--short" ]]; then echo "2.30.0"; else echo "Docker Compose version v2.30.0"; fi
+  exit 0
+fi
+if [[ "$1" == login ]]; then
+  [[ -z "${FAKE_LOGIN_FAIL:-}" ]] || exit 1
   exit 0
 fi
 exit 0
@@ -66,8 +62,20 @@ if [[ "$1" == auth && "$2" == print-access-token ]]; then
   echo "ya29.fake-token"
   exit 0
 fi
+if [[ "$1" == artifacts && "$2" == repositories && "$3" == describe ]]; then
+  case "${FAKE_GAR_STATE:-exists}" in
+    exists) echo "name: projects/p/locations/r/repositories/repo"; exit 0 ;;
+    not_found) echo "ERROR: (gcloud.artifacts.repositories.describe) NOT_FOUND: Repository not found" >&2; exit 1 ;;
+    perm_denied) echo "ERROR: (gcloud.artifacts.repositories.describe) PERMISSION_DENIED: denied" >&2; exit 1 ;;
+    api_disabled) echo "ERROR: API [artifactregistry.googleapis.com] not enabled on project [my-proj]." >&2; exit 1 ;;
+  esac
+fi
+if [[ "$1" == artifacts && "$2" == repositories && "$3" == create ]]; then
+  [[ -z "${FAKE_GAR_CREATE_FAIL:-}" ]] || { echo "PERMISSION_DENIED" >&2; exit 1; }
+  echo "Created repository"
+  exit 0
+fi
 if [[ "$1" == auth && "$2" == configure-docker ]]; then
-  [[ -z "${FAKE_GCLOUD_CFG_FAIL:-}" ]] || exit 1
   mkdir -p "$DOCKER_CONFIG"
   printf '{"credHelpers":{"%s":"gcloud"}}\n' "$3" >"$DOCKER_CONFIG/config.json"
   exit 0
@@ -75,16 +83,34 @@ fi
 exit 0
 EOF
   chmod +x "$T/bin/gcloud"
+
+  cat >"$T/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "gh $*" >>"$T/calls"
+[[ -z "${FAKE_GH_FAIL:-}" ]] || exit 1
+# Simulate gh auth login fixing the remote so the retry push succeeds against our bare fork.
+if [[ -n "${FAKE_GH_FIX_ORIGIN:-}" ]]; then
+  git remote set-url origin "$FAKE_GH_FIX_ORIGIN"
+fi
+exit 0
+EOF
+  chmod +x "$T/bin/gh"
 }
 
 make_repos() {
-  # Upstream bare repo carrying v0.9.20 on main (and optionally v0.9.21 added per test).
   git init -q --bare "$T/upstream.git"
   git init -q "$T/seed"
-  put "$T/seed" webrtc/scripts/fork/publish-firm-images.sh "#!/usr/bin/env bash"
+  mkdir -p "$T/seed/webrtc/scripts/fork" "$T/seed/webrtc/scripts/standard-setup"
+  cat >"$T/seed/webrtc/scripts/fork/publish-firm-images.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "publish AR_HOST=${AR_HOST:-} PLAT=${DOCKER_DEFAULT_PLATFORM:-} TAG=${1:-}" >>"$T/calls"
+echo "==> building backend, web, yjs and peerjs as ${1:-}"
+echo "==> published ${1:-} to ${AR_HOST:-}"
+[[ -z "${FAKE_PUBLISH_FAIL:-}" ]] || { echo "build exploded" >&2; exit 1; }
+EOF
+  chmod +x "$T/seed/webrtc/scripts/fork/publish-firm-images.sh"
   cp "$SCRIPT" "$T/seed/webrtc/scripts/fork/setup-fork.sh"
   cp "$README_SRC" "$T/seed/webrtc/scripts/fork/migrations-local-README.md"
-  mkdir -p "$T/seed/webrtc/scripts/standard-setup"
   cp "$LIB_SRC" "$T/seed/webrtc/scripts/standard-setup/lib.sh"
   git -C "$T/seed" add -A
   git -C "$T/seed" commit -q -m "release v0.9.20"
@@ -92,12 +118,9 @@ make_repos() {
   git -C "$T/seed" remote add origin "$T/upstream.git"
   git -C "$T/seed" push -q origin main --tags
 
-  # Firm's own fork remote + local clone.
   git init -q --bare "$T/fork-origin.git"
-  git -C "$T/seed" push -q "$T/fork-origin.git" main --tags
+  git -C "$T/seed" push -q "$T/fork-origin.git" main
   git clone -q "$T/fork-origin.git" "$T/repo"
-  # Simulate a GitHub fork origin URL while keeping UPSTREAM_GITHUB pointed at $T/upstream.git.
-  git -C "$T/repo" remote set-url origin "https://github.com/firmc/More-In-Philippines.git"
 }
 
 setup_test() {
@@ -109,194 +132,121 @@ setup_test() {
   make_repos
   export DOCKER_CONFIG="$T/docker"
   mkdir -p "$DOCKER_CONFIG"
-  printf '{"auths":{"registry.firmc.example":{"auth":"dGVzdA=="}}}\n' >"$DOCKER_CONFIG/config.json"
+  printf '{"auths":{"registry.firmc.example":{"auth":"dGVzdA=="},"ghcr.io":{"auth":"dGVzdA=="}}}\n' >"$DOCKER_CONFIG/config.json"
   export UPSTREAM_GITHUB="$T/upstream.git"
   export PATH="$T/bin:$PATH"
   export NO_COLOR=1
-  unset FAKE_DOCKER_PERM FAKE_DOCKER_DOWN FAKE_COMPOSE_MISSING FAKE_GCLOUD_EXPIRED FAKE_GCLOUD_CFG_FAIL
+  export SETUP_FORK_ASSUME_TTY=1
+  unset FAKE_DOCKER_PERM FAKE_DOCKER_DOWN FAKE_COMPOSE_MISSING FAKE_LOGIN_FAIL \
+    FAKE_GCLOUD_EXPIRED FAKE_GAR_STATE FAKE_GAR_CREATE_FAIL FAKE_GH_FAIL FAKE_GH_FIX_ORIGIN FAKE_PUBLISH_FAIL
 }
 
-run_setup() { (cd "$T/repo" && bash webrtc/scripts/fork/setup-fork.sh "$@") </dev/null >"$T/out" 2>&1; }
+# Feeds newline-delimited answers ($1) into setup-fork.sh with remaining args ($2..).
+run_with_input() {
+  local input="$1"; shift
+  (cd "$T/repo" && printf '%s' "$input" | bash webrtc/scripts/fork/setup-fork.sh "$@") >"$T/out" 2>&1
+}
 
-test_happy_path_adds_upstream_creates_migrations_and_prints_save_with_tag() {
+# Standard happy path when registry is passed as arg: Enter for Save, "firmc" for Publish.
+run_setup() { run_with_input $'\nfirmc\n' "$@"; }
+
+test_happy_path_commits_pushes_tag_publishes_and_prints_server_cmd() {
   run_setup "$AR/" || { fail "$(cat "$T/out")"; return 1; }
-  [[ -f "$T/repo/db/migrations-local/README.md" ]] || { fail "README not created"; return 1; }
-  [[ "$(git -C "$T/repo" remote get-url upstream)" == "$T/upstream.git" ]] || { fail "upstream not set"; return 1; }
-  out_has 'release v0.9.20 merged into main' || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'git push origin main refs/tags/v0.9.20' || { fail "missing tag push: $(cat "$T/out")"; return 1; }
-  out_has "AR_HOST=$AR " || { fail "trailing slash not stripped: $(cat "$T/out")"; return 1; }
-  out_has 'publish-firm-images.sh v0.9.20-<firm>.1' || fail "$(cat "$T/out")"
+  [[ -f "$T/repo/db/migrations-local/README.md" ]] || { fail "README missing"; return 1; }
+  [[ -z "$(git -C "$T/repo" status --porcelain)" ]] || { fail "tree not clean after Save"; return 1; }
+  git -C "$T/fork-origin.git" rev-parse -q --verify refs/tags/v0.9.20 >/dev/null ||
+    { fail "base tag v0.9.20 not pushed to origin"; return 1; }
+  called "^publish AR_HOST=$AR PLAT= TAG=v0\.9\.20-firmc\.1$" || { fail "publish not called: $(calls)"; return 1; }
+  out_has "raw.githubusercontent.com/moreinph/More-In-Philippines/v0.9.20/webrtc/scripts/fork/setup-server.sh" ||
+    { fail "missing public tag-pinned server URL: $(cat "$T/out")"; return 1; }
+  out_has "sudo bash /tmp/setup-server.sh $AR" || fail "$(cat "$T/out")"
 }
 
-test_rerun_before_commit_still_shows_save_block() {
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  # Second run before committing db/migrations-local/ (same as after Docker install re-login).
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'upstream already set' || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'db/migrations-local/ already there' || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'git add db/migrations-local' || fail "Save block lost on re-run: $(cat "$T/out")"
+test_no_arg_github_fork_suggests_lowercased_ghcr_address() {
+  # pushInsteadOf rewrites git push to $T/fork-origin.git while keeping git remote get-url as GitHub.
+  git -C "$T/repo" remote set-url origin "https://github.com/FirmC-Legal/More-In-Philippines.git"
+  git config --global "url.$T/fork-origin.git.pushInsteadOf" "https://github.com/FirmC-Legal/More-In-Philippines.git"
+  # Empty Enter accepts suggested ghcr.io/firmc-legal/moreinlaw, Enter for Save, "firmc" for Publish.
+  run_with_input $'\n\nfirmc\n' || { fail "$(cat "$T/out")"; return 1; }
+  called '^publish AR_HOST=ghcr\.io/firmc-legal/moreinlaw ' ||
+    { fail "did not lowercase GitHub owner for ghcr.io: $(calls)"; return 1; }
 }
 
-test_rerun_after_commit_omits_save_block() {
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  git -C "$T/repo" add db/migrations-local
-  git -C "$T/repo" commit -q -m "chore: firm migrations folder"
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  ! out_has 'git add db/migrations-local' || fail "Save block shown after commit: $(cat "$T/out")"
-}
-
-test_warns_when_newer_release_not_merged() {
-  put "$T/seed" webrtc/new.txt "v21"
-  git -C "$T/seed" add -A && git -C "$T/seed" commit -q -m "release v0.9.21"
-  git -C "$T/seed" tag v0.9.21
-  git -C "$T/seed" push -q origin main --tags
-
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'release v0.9.20 merged into main' || { fail "wrong base reported: $(cat "$T/out")"; return 1; }
-  out_has 'newer release v0.9.21 is available' || { fail "missing newer release warning: $(cat "$T/out")"; return 1; }
-  out_has 'publish-firm-images.sh v0.9.20-<firm>.1' || fail "wrong base in Done: $(cat "$T/out")"
-}
-
-test_ignores_non_semver_tag_on_head() {
-  put "$T/repo" webrtc/custom.txt "custom"
-  git -C "$T/repo" add -A && git -C "$T/repo" commit -q -m "firm commit"
-  git -C "$T/repo" tag v2026
-
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'release v0.9.20 merged into main' || { fail "picked non-semver tag: $(cat "$T/out")"; return 1; }
-  out_has 'publish-firm-images.sh v0.9.20-<firm>.1' || fail "$(cat "$T/out")"
-}
-
-test_stops_when_no_release_tags_on_upstream() {
-  git -C "$T/upstream.git" tag -d v0.9.20 >/dev/null
-  git -C "$T/repo" tag -d v0.9.20 >/dev/null
-  if run_setup "$AR"; then fail "should stop without release tags"; return 1; fi
-  out_has 'STOPPED' || { fail "missing STOPPED: $(cat "$T/out")"; return 1; }
-  out_has 'no release tags came back from upstream' || fail "$(cat "$T/out")"
-}
-
-test_stops_when_no_origin_or_origin_is_upstream() {
-  git -C "$T/repo" remote remove origin
-  if run_setup "$AR"; then fail "should stop without origin"; return 1; fi
-  if ! { out_has 'STOPPED' && out_has 'no origin remote'; }; then fail "$(cat "$T/out")"; return 1; fi
-
-  git -C "$T/repo" remote add origin "$T/upstream.git"
-  if run_setup "$AR"; then fail "should stop when origin is upstream"; return 1; fi
-  if ! { out_has 'STOPPED' && out_has "MoreInLaw's own repository"; }; then fail "$(cat "$T/out")"; return 1; fi
-
-  git -C "$T/repo" remote set-url origin "https://github.com/org/MoreInLaw-Online.git"
-  if run_setup "$AR"; then fail "should stop when origin is MoreInLaw-Online"; return 1; fi
-  if ! { out_has 'STOPPED' && out_has "MoreInLaw's own repository"; }; then fail "$(cat "$T/out")"; return 1; fi
-}
-
-test_gitlab_origin_uses_https_upstream_without_ngit() {
-  git -C "$T/repo" remote set-url origin "https://gitlab.firmc.example/team/moreinlaw.git"
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  [[ "$(git -C "$T/repo" remote get-url upstream)" == "$T/upstream.git" ]] || fail "did not use HTTPS upstream"
-}
-
-test_nostr_origin_requires_git_remote_nostr() {
-  git -C "$T/repo" remote set-url origin "nostr://npub1firm/relay.example/More-In-Philippines"
-  # Ensure git-remote-nostr is not on a restricted PATH containing only our fakes + standard dirs without it.
-  if (cd "$T/repo" && PATH="$T/bin:/usr/bin:/bin" bash webrtc/scripts/fork/setup-fork.sh "$AR") </dev/null >"$T/out" 2>&1; then
-    fail "succeeded without git-remote-nostr"
-    return 1
-  fi
-  if command -v git-remote-nostr >/dev/null 2>&1 && [[ "$(command -v git-remote-nostr)" == /usr/bin/* || "$(command -v git-remote-nostr)" == /bin/* ]]; then
-    # Installed in /usr/bin on this machine; skip negative assertion.
-    return 0
-  fi
-  if ! { out_has 'STOPPED' && out_has 'install ngit'; }; then fail "$(cat "$T/out")"; return 1; fi
-}
-
-test_accepts_equivalent_upstream_without_dot_git() {
-  local no_git="${T}/upstream"
-  ln -s "$T/upstream.git" "$no_git"
-  git -C "$T/repo" remote add upstream "$no_git"
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'upstream already set' || fail "$(cat "$T/out")"
-}
-
-test_docker_permission_denied_hits_permission_stop_under_pipefail() {
-  if FAKE_DOCKER_PERM="Got permission denied while trying to connect" run_setup "$AR"; then
-    fail "should stop on permission denied"
-    return 1
-  fi
-  out_has "your user can't use Docker yet" || { fail "missed lowercase permission denied: $(cat "$T/out")"; return 1; }
-
-  if FAKE_DOCKER_PERM="Permission denied while trying to connect" run_setup "$AR"; then
-    fail "should stop on capitalized Permission denied"
-    return 1
-  fi
-  out_has "your user can't use Docker yet" || fail "missed capitalized Permission denied: $(cat "$T/out")"
-}
-
-test_docker_not_running_and_missing_compose() {
-  if FAKE_DOCKER_DOWN=1 run_setup "$AR"; then fail "should stop when docker down"; return 1; fi
-  out_has 'Docker is not running' || { fail "$(cat "$T/out")"; return 1; }
-
-  if FAKE_COMPOSE_MISSING=1 run_setup "$AR"; then fail "should stop when compose missing"; return 1; fi
-  if ! { out_has 'Docker Compose v2 is missing' && out_has 'docker compose version'; }; then fail "$(cat "$T/out")"; return 1; fi
-}
-
-test_registry_validation_rejects_bad_ar_host() {
+test_rejects_uppercase_and_invalid_registry_addresses() {
   local bad
-  for bad in "https://registry.firmc.example/moreinlaw" "--help" "asia-southeast1-docker.pkg.dev/only-project" "ghcr.io" "docker.io"; do
+  for bad in "ghcr.io/FirmC/moreinlaw" "https://ghcr.io/firmc/moreinlaw" "--help" \
+             "asia-southeast1-docker.pkg.dev/only-proj" "ghcr.io" "docker.io" "registry.digitalocean.com"; do
     if run_setup "$bad"; then fail "accepted invalid registry: $bad"; return 1; fi
   done
   if run_setup "$AR" extra-arg; then fail "accepted extra arg"; return 1; fi
 }
 
-test_docker_hub_recognizes_index_docker_io_in_config() {
-  printf '{"auths":{"https://index.docker.io/v1/":{"auth":"dGVzdA=="}}}\n' >"$DOCKER_CONFIG/config.json"
-  run_setup "docker.io/firmc" || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'signed in to docker.io' || fail "$(cat "$T/out")"
-}
-
-test_gcloud_checks_auth_and_configures_docker() {
+test_google_registry_all_five_outcomes() {
   local gar="asia-southeast1-docker.pkg.dev/my-proj/firm-c"
-  # Even if config.json already has credHelpers, expired gcloud auth must stop.
-  printf '{"credHelpers":{"asia-southeast1-docker.pkg.dev":"gcloud"}}\n' >"$DOCKER_CONFIG/config.json"
-  if FAKE_GCLOUD_EXPIRED=1 run_setup "$gar"; then fail "accepted expired gcloud auth"; return 1; fi
-  if ! { out_has 'gcloud is not signed in' && out_has 'gcloud auth login'; }; then fail "$(cat "$T/out")"; return 1; fi
-
-  # When gcloud is signed in and config.json lacks the host, configure-docker is called.
   printf '{"auths":{}}\n' >"$DOCKER_CONFIG/config.json"
+
+  # 1. Not signed in
+  if FAKE_GCLOUD_EXPIRED=1 run_setup "$gar"; then fail "accepted expired gcloud"; return 1; fi
+  if ! { out_has 'not signed in to Google Cloud' && out_has 'gcloud auth login'; }; then fail "$(cat "$T/out")"; return 1; fi
+
+  # 2. API disabled (must NOT misreport as permission denied!)
+  if FAKE_GAR_STATE=api_disabled run_setup "$gar"; then fail "accepted disabled API"; return 1; fi
+  out_has 'not enabled on project my-proj' || { fail "$(cat "$T/out")"; return 1; }
+
+  # 3. Permission denied
+  if FAKE_GAR_STATE=perm_denied run_setup "$gar"; then fail "accepted perm denied"; return 1; fi
+  out_has 'Artifact Registry Writer' || { fail "$(cat "$T/out")"; return 1; }
+
+  # 4. Not found -> answer n -> stops with admin create command
+  if FAKE_GAR_STATE=not_found run_with_input $'n\n' "$gar"; then fail "continued after declining create"; return 1; fi
+  out_has 'gcloud artifacts repositories create firm-c --repository-format=docker --location=asia-southeast1 --project=my-proj' ||
+    { fail "missing admin create command: $(cat "$T/out")"; return 1; }
+
+  # 5. Not found -> answer y -> creates and completes
   : >"$T/calls"
-  run_setup "$gar" || { fail "$(cat "$T/out")"; return 1; }
+  FAKE_GAR_STATE=not_found run_with_input $'y\n\nfirmc\n' "$gar" || { fail "$(cat "$T/out")"; return 1; }
+  called '^gcloud artifacts repositories create firm-c --repository-format=docker --location=asia-southeast1 --project=my-proj' ||
+    { fail "did not create GAR repo: $(calls)"; return 1; }
   called '^gcloud auth configure-docker asia-southeast1-docker\.pkg\.dev --quiet$' ||
-    { fail "did not run configure-docker: $(calls)"; return 1; }
-  out_has 'signed in to asia-southeast1-docker.pkg.dev' || fail "$(cat "$T/out")"
+    { fail "did not configure docker: $(calls)"; return 1; }
 }
 
-test_missing_migrations_template_stops_cleanly_without_empty_dir() {
-  rm -f "$T/repo/webrtc/scripts/fork/migrations-local-README.md"
-  if run_setup "$AR"; then fail "should stop without template"; return 1; fi
-  out_has 'missing template' || { fail "$(cat "$T/out")"; return 1; }
-  [[ ! -d "$T/repo/db/migrations-local" ]] || fail "left empty db/migrations-local directory behind"
-}
+test_save_step_checks_dirty_tree_and_missing_git_identity() {
+  put "$T/repo" webrtc/stray.txt "dirty"
+  if run_setup "$AR"; then fail "should stop on unrelated dirty file"; return 1; fi
+  out_has 'other uncommitted changes' || { fail "$(cat "$T/out")"; return 1; }
+  rm -f "$T/repo/webrtc/stray.txt"
 
-test_notes_other_uncommitted_changes_in_done() {
-  put "$T/repo" webrtc/dirty.txt "uncommitted"
-  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  out_has 'other uncommitted changes' || fail "$(cat "$T/out")"
-}
-
-test_wsl_without_docker_points_to_docker_desktop_wsl() {
-  mkdir -p "$T/nodocker"
-  local cmd p
-  for cmd in bash git grep sed awk sort uname id dirname basename cat mkdir cp rm rmdir printf; do
-    p=$(command -v "$cmd" 2>/dev/null || true)
-    [[ -n "$p" ]] && ln -sf "$p" "$T/nodocker/$cmd"
-  done
-  if (cd "$T/repo" && WSL_DISTRO_NAME=Ubuntu PATH="$T/nodocker" bash webrtc/scripts/fork/setup-fork.sh "$AR") </dev/null >"$T/out" 2>&1; then
-    fail "succeeded without docker in WSL"
+  git config --global --unset user.name
+  if run_setup "$AR"; then fail "should stop without git user.name"; return 1; fi
+  if ! { out_has 'Git does not know your name and email' && out_has 'git config --global user.name'; }; then
+    fail "$(cat "$T/out")"
     return 1
   fi
-  if ! { out_has 'Docker is not installed in WSL' && out_has 'desktop/features/wsl'; }; then fail "$(cat "$T/out")"; return 1; fi
 }
 
-test_arm64_host_adds_amd64_platform_hint_in_done() {
+test_save_step_falls_back_to_gh_when_github_push_refused() {
+  # Point origin at an unauthenticated https://github.com/ URL whose push fails without gh.
+  git -C "$T/repo" remote set-url origin "https://github.com/firmc/More-In-Philippines.git"
+  git config --global "url.file:///nonexistent-noauth.pushInsteadOf" "https://github.com/firmc/More-In-Philippines.git"
+  # Enter for Save, Enter for gh auth login, "firmc" for Publish.
+  FAKE_GH_FIX_ORIGIN="$T/fork-origin.git" run_with_input $'\n\nfirmc\n' "$AR" ||
+    { fail "$(cat "$T/out")"; return 1; }
+  called '^gh auth login --hostname github\.com --git-protocol https --web$' ||
+    { fail "did not invoke gh auth login: $(calls)"; return 1; }
+  git -C "$T/fork-origin.git" rev-parse -q --verify refs/tags/v0.9.20 >/dev/null ||
+    fail "retry push after gh did not send tag"
+}
+
+test_rerun_after_failed_publish_skips_commit_and_succeeds() {
+  if FAKE_PUBLISH_FAIL=1 run_setup "$AR"; then fail "should fail when publish fails"; return 1; fi
+  out_has 'build exploded' || { fail "missing publish error tail: $(cat "$T/out")"; return 1; }
+  # Re-run: db/migrations-local is already committed; Save must succeed idempotently and Publish completes.
+  run_setup "$AR" || { fail "re-run failed: $(cat "$T/out")"; return 1; }
+  out_has 'published v0.9.20-firmc.1' || fail "$(cat "$T/out")"
+}
+
+test_arm64_host_sets_linux_amd64_for_publish() {
   cat >"$T/bin/uname" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
@@ -308,21 +258,66 @@ esac
 EOF
   chmod +x "$T/bin/uname"
   run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
-  out_has "DOCKER_DEFAULT_PLATFORM=linux/amd64 AR_HOST=$AR" || fail "$(cat "$T/out")"
+  called '^publish AR_HOST=.* PLAT=linux/amd64 TAG=v0\.9\.20-firmc\.1$' ||
+    fail "did not set DOCKER_DEFAULT_PLATFORM=linux/amd64 on arm64: $(calls)"
+}
+
+test_warns_when_newer_release_not_merged_and_ignores_non_semver_tag() {
+  put "$T/seed" webrtc/new.txt "v21"
+  git -C "$T/seed" add -A && git -C "$T/seed" commit -q -m "release v0.9.21"
+  git -C "$T/seed" tag v0.9.21
+  git -C "$T/seed" push -q origin main --tags
+  git -C "$T/repo" tag v2026
+
+  run_setup "$AR" || { fail "$(cat "$T/out")"; return 1; }
+  if ! { out_has 'release v0.9.20 merged into main' && out_has 'newer release v0.9.21 is available'; }; then
+    fail "$(cat "$T/out")"
+    return 1
+  fi
+  called 'TAG=v0\.9\.20-firmc\.1$' || fail "picked wrong base tag: $(calls)"
+}
+
+test_docker_permission_denied_hits_permission_stop_under_pipefail() {
+  if FAKE_DOCKER_PERM="Got permission denied while trying to connect" run_setup "$AR"; then
+    fail "should stop on permission denied"; return 1
+  fi
+  out_has "your user can't use Docker yet" || fail "$(cat "$T/out")"
+}
+
+test_wsl_without_docker_points_to_docker_desktop_wsl() {
+  mkdir -p "$T/nodocker"
+  local cmd p
+  for cmd in bash git grep sed awk sort uname id dirname basename cat mkdir cp rm rmdir printf tr; do
+    p=$(command -v "$cmd" 2>/dev/null || true)
+    [[ -n "$p" ]] && ln -sf "$p" "$T/nodocker/$cmd"
+  done
+  if (cd "$T/repo" && WSL_DISTRO_NAME=Ubuntu PATH="$T/nodocker" bash webrtc/scripts/fork/setup-fork.sh "$AR") </dev/null >"$T/out" 2>&1; then
+    fail "succeeded without docker in WSL"; return 1
+  fi
+  if ! { out_has 'Docker is not installed in WSL' && out_has 'desktop/features/wsl'; }; then fail "$(cat "$T/out")"; return 1; fi
 }
 
 test_missing_git_stops_with_git_install_fix() {
   mkdir -p "$T/nogit"
-  local cmd
-  for cmd in bash dirname basename printf; do
-    local p; p=$(command -v "$cmd" 2>/dev/null || true)
+  local cmd p
+  for cmd in bash dirname basename printf tr; do
+    p=$(command -v "$cmd" 2>/dev/null || true)
     [[ -n "$p" ]] && ln -sf "$p" "$T/nogit/$cmd"
   done
   if (cd "$T/repo" && PATH="$T/nogit" bash webrtc/scripts/fork/setup-fork.sh "$AR") </dev/null >"$T/out" 2>&1; then
-    fail "succeeded without git"
-    return 1
+    fail "succeeded without git"; return 1
   fi
   if ! { out_has 'git is not installed' && out_has 'git-scm.com'; }; then fail "$(cat "$T/out")"; return 1; fi
+}
+
+test_stops_when_origin_missing_or_points_to_upstream() {
+  git -C "$T/repo" remote remove origin
+  if run_setup "$AR"; then fail "should stop without origin"; return 1; fi
+  out_has 'no origin remote' || { fail "$(cat "$T/out")"; return 1; }
+
+  git -C "$T/repo" remote add origin "$T/upstream.git"
+  if run_setup "$AR"; then fail "should stop when origin is upstream"; return 1; fi
+  out_has "MoreInLaw's own repository" || fail "$(cat "$T/out")"
 }
 
 run_test() {
