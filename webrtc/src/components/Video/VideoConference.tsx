@@ -1,5 +1,6 @@
 // The video call: everyone's camera tiles, the call buttons, and the lawyer's waiting list. On a phone
-// the tiles fill the screen two across with your own camera in a corner. This runs when the user joins a
+// the tiles fill the screen two across with your own camera in a corner. A client who paid is let in
+// without waiting, and the lawyer sees "has paid and is joining now". This runs when the user joins a
 // consultation. They would report "I can't see or hear the other person", "the buttons are missing" or
 // "my picture is frozen".
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -169,6 +170,7 @@ import { readStoredDevicePreference } from "../Utils/SessionDevicePreference";
 // Tile geometry lives in its own module so it can be asserted directly — it is pure
 // arithmetic whose mistakes look like a slightly odd layout rather than an error.
 import { STAGE_GUTTER_PX, TILE_GAP_PX, fitTileGrid } from "./tileGeometry";
+import { paidClientAlert, sessionEndedText } from "./lobbyCopy";
 
 interface VideoChatProps {
   displayName: string;
@@ -332,7 +334,12 @@ type LobbyState =
   | "unreachable"
   /** The presence socket rejected our credentials, rather than being unreachable.
    *  Distinct because "Retry" can never fix it — the user has to sign in again. */
-  | "unauthorized";
+  | "unauthorized"
+  /** Another client's paid consultation is in the room: refused, nobody to ask. */
+  | "private"
+  /** Our paid consultation, but the earlier call is still running: the server lets us in when
+   *  it ends. */
+  | "waiting-previous";
 
 type ConnectionQuality = "good" | "fair" | "poor" | "none";
 
@@ -3651,6 +3658,28 @@ const buildDspChainSafe = async (
         return;
       }
 
+      if (type === "private-session") {
+        clearKnockRetry();
+        clearJoiningTimeout();
+        setLobbyState("private");
+        intentionalCloseRef.current = true;
+        ws?.close();
+        return;
+      }
+
+      // The socket stays open: the server sends "admitted" on it once the earlier call ends.
+      if (type === "paid-wait") {
+        clearKnockRetry();
+        clearJoiningTimeout();
+        setLobbyState("waiting-previous");
+        return;
+      }
+
+      if (type === "paid-client-arriving" || type === "paid-client-waiting") {
+        if (role === "admin") showAlert(paidClientAlert(type, msg.displayName), "info");
+        return;
+      }
+
       // The server decides admission, not this page. A client hears this when it rejoins on a
       // new socket after its admission (or booking window) lapsed — back to the lobby to knock.
       // As admin it is only reachable by a lawyer opening someone else's room with
@@ -5346,11 +5375,7 @@ const buildDspChainSafe = async (
         }}>
           <GavelIcon sx={{ fontSize: 56, color: "warning.light" }} />
           <Typography variant="h5" sx={{ color: "text.primary", fontWeight: 700, textAlign: "center" }}>
-            {/* Any unrecognised reason keeps the original wording, so a new server-side source
-                string degrades to the generic message rather than to nothing. */}
-            {sessionEndReason === "session-time-limit"
-              ? "Time's up — this session has reached its limit."
-              : "This session has been officially ended."}
+            {sessionEndedText(sessionEndReason)}
           </Typography>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
             <CircularProgress size={18} sx={{ color: "text.secondary" }} />

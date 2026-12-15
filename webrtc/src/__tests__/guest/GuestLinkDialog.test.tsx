@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import GuestLinkDialog from '../../components/Admin/GuestLinkDialog';
-import api from '../../components/Utils/apiClient';
+import api, { extractApiError } from '../../components/Utils/apiClient';
 
 jest.mock('../../components/Utils/apiClient', () => ({
   __esModule: true,
@@ -38,6 +38,17 @@ describe('GuestLinkDialog', () => {
     expect(writeText).toHaveBeenCalledWith(link);
     expect(screen.getByText(/anyone you want to meet/i)).toBeInTheDocument();
     expect(screen.queryByText(/one person/i)).not.toBeInTheDocument();
+  });
+
+  it("says why no link can be made while a client who paid is booked in the room", async () => {
+    const refusal = 'This consultation is private to the client who booked it. Guest links are off until it ends.';
+    mockedApi.post.mockRejectedValue({ response: { status: 409, data: { code: 'PAID_SESSION_PRIVATE', error: refusal } } });
+    (extractApiError as jest.Mock).mockReturnValueOnce(refusal);
+    render(<GuestLinkDialog open onClose={() => {}} />);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create link' }));
+
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
   });
 
   it('defaults to 24 hours', async () => {

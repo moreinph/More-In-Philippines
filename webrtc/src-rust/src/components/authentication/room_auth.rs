@@ -1,7 +1,8 @@
 //! Decides who may enter a lawyer's consultation room and who may open the session running in
 //! it. This runs when the user joins a consultation: a booked client knocks at "Waiting to join",
-//! and its notes, chat and files open only after the lawyer admits them into that session. Bugs
-//! show as "stuck waiting after Admit" or "I could see another client's notes".
+//! and its notes, chat and files open only after the lawyer admits them into that session. While a
+//! client who paid is booked, only they and the lawyer get in. Bugs show as "stuck waiting after
+//! Admit", "I could see another client's notes" or "it says this consultation is private".
 //!
 //! Authorization for video-room access: `GET /api/rooms/{room_id}/access` (consumed by
 //! `yjs-server.cjs`, which terminates the document socket but has no Postgres of its own)
@@ -149,6 +150,10 @@ pub async fn room_access(
         return Ok(RoomAccess::Denied);
     }
 
+    if !is_host && paid_lock(pool, room_id, caller_id).await? {
+        return Ok(RoomAccess::Denied);
+    }
+
     Ok(if is_host {
         RoomAccess::Host
     } else if row.booked || row.admitted {
@@ -211,6 +216,10 @@ pub async fn session_member_access(
         return Ok(RoomAccess::Denied);
     }
 
+    if !is_host && paid_lock(pool, room_id, caller_id).await? {
+        return Ok(RoomAccess::Denied);
+    }
+
     Ok(if is_host {
         RoomAccess::Host
     } else if row.admitted {
@@ -218,6 +227,109 @@ pub async fn session_member_access(
     } else {
         RoomAccess::Denied
     })
+}
+
+/// The paid booking whose join window holds now in a lawyer's room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaidBookingNow {
+    pub slot_id: i64,
+    pub client_id: i32,
+    /// When the booking's join window opened. Whoever the lawyer admitted before this belongs
+    /// to the earlier call, which keeps running until it ends.
+    pub opens_at: DateTime<Utc>,
+}
+
+/// The paid booking open in this room right now, if any. While one is, the room holds only
+/// its client and the lawyer: nobody else may knock, be admitted or use a guest link.
+///
+/// The one definition of "paid": every paid route (XBTPay, static address, Lightning offer,
+/// bridge) records its payment as `onchain_payment_id`; `invoice_id` is the older invoice
+/// path. Pro bono writes no `slot_payments` row at all, and a static payment only seen stays
+/// unconfirmed until the watcher confirms it, so neither locks the room. Same window as
+/// [`room_access`]'s booking arm and the same earlier-end-first order as [`booking_deadline`].
+pub async fn current_paid_booking(
+    pool: &PgPool,
+    lawyer_id: i32,
+) -> Result<Option<PaidBookingNow>, ApiError> {
+    let row: Option<(i64, i64, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT s.id, s.client_id, s.start_time - make_interval(mins => $2)
+           FROM public.lawyer_time_slots s
+           JOIN public.slot_payments sp ON sp.slot_id = s.id
+          WHERE s.lawyer_id = $1
+            AND s.client_id IS NOT NULL
+            AND s.status = 'booked'
+            AND s.attorney_confirmed
+            AND (sp.onchain_payment_id IS NOT NULL OR sp.invoice_id IS NOT NULL)
+            AND now() >= s.start_time - make_interval(mins => $2)
+            AND now() <= s.end_time   + make_interval(mins => $3)
+          ORDER BY s.end_time
+          LIMIT 1",
+    )
+    .bind(i64::from(lawyer_id))
+    .bind(JOIN_GRACE_BEFORE_START_MINUTES)
+    .bind(JOIN_GRACE_AFTER_END_MINUTES)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| {
+        error!(error = ?e, lawyer_id, "[room-auth] paid booking lookup failed");
+        ApiError::Db(e)
+    })?;
+    Ok(row.and_then(|(slot_id, client_id, opens_at)| {
+        Some(PaidBookingNow {
+            slot_id,
+            client_id: i32::try_from(client_id).ok()?,
+            opens_at,
+        })
+    }))
+}
+
+/// Whether a paid booking keeps this account out of the room right now: one is open for
+/// another client, and this account was not already in the earlier call before its window
+/// opened.
+pub async fn paid_lock(pool: &PgPool, room_id: i32, user_id: i32) -> Result<bool, ApiError> {
+    let Some(paid) = current_paid_booking(pool, room_id).await? else {
+        return Ok(false);
+    };
+    if paid.client_id == user_id {
+        return Ok(false);
+    }
+    let in_earlier_call: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM public.room_admissions a
+                         JOIN public.rooms r ON r.room_id = a.room_id
+                         WHERE a.room_id = $1 AND a.user_id = $2 AND a.expires_at > now()
+                           AND a.session_epoch = r.session_epoch
+                           AND a.admitted_at < $3)",
+    )
+    .bind(room_id)
+    .bind(user_id)
+    .bind(paid.opens_at)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        error!(error = ?e, user_id, room_id, "[room-auth] paid lock lookup failed");
+        ApiError::Db(e)
+    })?;
+    Ok(!in_earlier_call)
+}
+
+/// Whether anyone other than this account is still admitted to the room's current session.
+/// A paid client let in on top of that would inherit the earlier client's notes and chat, so
+/// the session is ended first.
+pub async fn other_account_admissions(
+    pool: &PgPool,
+    room_id: i32,
+    user_id: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM public.room_admissions a
+                         JOIN public.rooms r ON r.room_id = a.room_id
+                         WHERE a.room_id = $1 AND a.user_id <> $2 AND a.expires_at > now()
+                           AND a.session_epoch = r.session_epoch)",
+    )
+    .bind(room_id)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
 }
 
 /// The session the room is on now; `None` when there is no such room.
@@ -394,13 +506,16 @@ mod db_tests {
     use super::*;
     use crate::components::authentication::global_auth::get_or_create_user;
 
-    /// A lawyer, a client and one booking between them, now; dropping it deletes all three.
+    /// A lawyer, a client and one booking between them, now, plus a second client with no
+    /// booking; dropping it deletes them all.
     struct Booking {
         pool: PgPool,
         lawyer_npub: String,
         client_npub: String,
+        other_npub: String,
         lawyer_id: i32,
         client_id: i32,
+        other_id: i32,
     }
 
     impl Booking {
@@ -417,9 +532,10 @@ mod db_tests {
             let url = std::env::var("DATABASE_URL").expect("DATABASE_URL for the ignored DB tests");
             let pool = PgPool::connect(&url).await.unwrap();
             let npub = || Keys::generate().public_key().to_bech32().unwrap();
-            let (lawyer_npub, client_npub) = (npub(), npub());
+            let (lawyer_npub, client_npub, other_npub) = (npub(), npub(), npub());
             let lawyer_id = get_or_create_user(&pool, &lawyer_npub).await.unwrap().id;
             let client_id = get_or_create_user(&pool, &client_npub).await.unwrap().id;
+            let other_id = get_or_create_user(&pool, &other_npub).await.unwrap().id;
             sqlx::query(&format!(
                 "INSERT INTO lawyer_time_slots \
                    (lawyer_id, client_id, start_time, end_time, status, attorney_confirmed) \
@@ -435,9 +551,60 @@ mod db_tests {
                 pool,
                 lawyer_npub,
                 client_npub,
+                other_npub,
                 lawyer_id,
                 client_id,
+                other_id,
             }
+        }
+
+        /// What a paid route leaves behind: a payment row tied to the booking. The id is
+        /// negative so it can never collide with a real payment under the unique index.
+        async fn paid(&self) {
+            sqlx::query(
+                "INSERT INTO slot_payments (slot_id, onchain_payment_id)
+                 SELECT id, -id FROM lawyer_time_slots WHERE lawyer_id = $1",
+            )
+            .bind(i64::from(self.lawyer_id))
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        }
+
+        fn other_claims(&self) -> Claims {
+            Self::claims(&self.other_npub, self.other_id, "client")
+        }
+
+        async fn other_access(&self) -> RoomAccess {
+            room_access(&self.pool, &self.other_claims(), self.lawyer_id)
+                .await
+                .unwrap()
+        }
+
+        async fn other_session_access(&self) -> RoomAccess {
+            session_member_access(&self.pool, &self.other_claims(), self.lawyer_id)
+                .await
+                .unwrap()
+        }
+
+        async fn admit_other(&self) {
+            record_admission(&self.pool, self.lawyer_id, self.other_id)
+                .await
+                .unwrap();
+        }
+
+        /// Moves the second client's admission back to before the booking's window opened.
+        async fn admit_other_before_the_window(&self) {
+            self.admit_other().await;
+            sqlx::query(
+                "UPDATE room_admissions SET admitted_at = now() - interval '30 minutes'
+                 WHERE room_id = $1 AND user_id = $2",
+            )
+            .bind(self.lawyer_id)
+            .bind(self.other_id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
         }
 
         fn claims(npub: &str, user_id: i32, role: &str) -> Claims {
@@ -579,7 +746,11 @@ mod db_tests {
         // Own runtime and connection: the pool belongs to the test's runtime, which is
         // shutting down. lawyer_time_slots has no foreign keys, so its row goes explicitly.
         fn drop(&mut self) {
-            let (lawyer, client) = (self.lawyer_npub.clone(), self.client_npub.clone());
+            let npubs = vec![
+                self.lawyer_npub.clone(),
+                self.client_npub.clone(),
+                self.other_npub.clone(),
+            ];
             let lawyer_id = i64::from(self.lawyer_id);
             let _ = std::thread::spawn(move || {
                 tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -591,7 +762,7 @@ mod db_tests {
                         .await
                         .unwrap();
                     sqlx::query("DELETE FROM users WHERE npub = ANY($1)")
-                        .bind(vec![lawyer, client])
+                        .bind(npubs)
                         .execute(&mut conn)
                         .await
                         .unwrap();
@@ -599,6 +770,137 @@ mod db_tests {
             })
             .join();
         }
+    }
+
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_paid_booking_in_its_window_is_the_current_paid_booking() {
+        let booking = Booking::now(true).await;
+        booking.paid().await;
+        let paid = current_paid_booking(&booking.pool, booking.lawyer_id)
+            .await
+            .unwrap()
+            .expect("a current paid booking");
+        assert_eq!(paid.client_id, booking.client_id);
+    }
+
+    /// Pro bono writes no payment row, so it keeps today's knock and Admit.
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_pro_bono_booking_is_not_a_paid_booking() {
+        let booking = Booking::now(true).await;
+        assert!(current_paid_booking(&booking.pool, booking.lawyer_id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    /// A static payment only seen is saved unconfirmed until the watcher confirms it.
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn an_unconfirmed_paid_booking_does_not_lock_the_room() {
+        let booking = Booking::now(false).await;
+        booking.paid().await;
+        assert!(current_paid_booking(&booking.pool, booking.lawyer_id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_paid_booking_that_has_ended_does_not_lock_the_room() {
+        let booking = Booking::between(
+            true,
+            "now() - interval '51 minutes'",
+            "now() - interval '1 minute'",
+        )
+        .await;
+        booking.paid().await;
+        assert!(current_paid_booking(&booking.pool, booking.lawyer_id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn another_client_is_refused_during_a_paid_booking_even_if_admitted() {
+        let booking = Booking::now(true).await;
+        booking.open_room().await;
+        booking.paid().await;
+        booking.admit_other().await;
+        assert_eq!(booking.other_access().await, RoomAccess::Denied);
+        assert_eq!(booking.other_session_access().await, RoomAccess::Denied);
+    }
+
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn an_admitted_walk_in_still_gets_in_during_a_pro_bono_booking() {
+        let booking = Booking::now(true).await;
+        booking.open_room().await;
+        booking.admit_other().await;
+        assert_eq!(booking.other_access().await, RoomAccess::Participant);
+        assert_eq!(
+            booking.other_session_access().await,
+            RoomAccess::Participant
+        );
+    }
+
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn the_paying_client_gets_in_during_their_paid_booking() {
+        let booking = Booking::now(true).await;
+        booking.open_room().await;
+        booking.paid().await;
+        assert_eq!(booking.client_access().await, RoomAccess::Participant);
+        booking.admit_client().await;
+        assert_eq!(
+            booking.client_session_access().await,
+            RoomAccess::Participant
+        );
+    }
+
+    /// The earlier call runs on into the paid booking's early window; its members stay
+    /// until it ends.
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_member_admitted_before_the_paid_window_opened_keeps_access() {
+        let booking = Booking::now(true).await;
+        booking.open_room().await;
+        booking.paid().await;
+        booking.admit_other_before_the_window().await;
+        assert_eq!(booking.other_access().await, RoomAccess::Participant);
+        assert_eq!(
+            booking.other_session_access().await,
+            RoomAccess::Participant
+        );
+        assert!(
+            other_account_admissions(&booking.pool, booking.lawyer_id, booking.client_id)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !other_account_admissions(&booking.pool, booking.lawyer_id, booking.other_id)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[actix_web::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn the_lawyer_is_unaffected_by_a_paid_booking() {
+        let booking = Booking::now(true).await;
+        booking.open_room().await;
+        booking.paid().await;
+        let claims = Booking::claims(&booking.lawyer_npub, booking.lawyer_id, "lawyer");
+        assert_eq!(
+            room_access(&booking.pool, &claims, booking.lawyer_id)
+                .await
+                .unwrap(),
+            RoomAccess::Host
+        );
+        assert_eq!(booking.lawyer_session_access().await, RoomAccess::Host);
     }
 
     #[actix_web::test]

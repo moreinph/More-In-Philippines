@@ -53,6 +53,7 @@ const RELEVANT_NOTIF_TYPES = new Set([
   "referral_declined",
   "payment_received",
   "room_knock",
+  "room_paid_client",
   "calendar_event_removed",
   "calendar_write_paused",
   "calendar_conflict",
@@ -171,7 +172,7 @@ export function useLawyerNotifications() {
         if (n.read_at || !RELEVANT_NOTIF_TYPES.has(n.notif_type)) continue;
         const parsedBody = (() => {
           try {
-            return n.body ? (JSON.parse(n.body) as { amount_sats?: number; client_name?: string; start_time?: string; slot_id?: number }) : {};
+            return n.body ? (JSON.parse(n.body) as { amount_sats?: number; client_name?: string; start_time?: string; slot_id?: number; waiting?: boolean }) : {};
           } catch { return {}; }
         })();
         const bookingHref = (slotId: number | null | undefined) =>
@@ -232,6 +233,21 @@ export function useLawyerNotifications() {
                           `${parsedBody.client_name ?? "A client"} is waiting in your room.`,
                           "/admin/dashboard",
                         ]
+                    : n.notif_type === "room_paid_client"
+                      // The server lets a client who paid in by itself; this is the lawyer's only sign.
+                      ? parsedBody.waiting
+                        ? [
+                            "room",
+                            "Your client is waiting to join",
+                            `${parsedBody.client_name ?? "Your client"} paid for this consultation and joins when your current call ends.`,
+                            "/admin/dashboard",
+                          ]
+                        : [
+                            "room",
+                            "Your client is in your room",
+                            `${parsedBody.client_name ?? "Your client"} paid for this consultation and is in your room.`,
+                            "/admin/dashboard",
+                          ]
                     : n.notif_type === "refund_requested"
                       // The booking page holds the refund steps, with where the client asked for it.
                       ? [
