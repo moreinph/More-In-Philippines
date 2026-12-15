@@ -144,6 +144,7 @@ mod tests {
             ("paralegal", "accounts"),
             ("paralegal", "tab_permissions"),
             ("paralegal", "branding"),
+            ("paralegal", "updates"),
         ];
         for (role, tab) in ineligible_pairs {
             assert!(

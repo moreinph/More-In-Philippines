@@ -1121,8 +1121,8 @@ index 8668641f..3740bce5 100644
 -    reverify_host_organization, suspend_host_organization, sync_host_registry,
 -};
  use crate::components::api::org_federation as org_federation_api;
+ use crate::components::api::release_updates::get_updates;
  use crate::components::services::affidavit_evidence_retention::start_affidavit_evidence_retention_worker;
- use crate::components::services::approval_cache::ApprovalCache;
 @@ -162,12 +157,10 @@ use crate::components::services::challenge_sweeper::start_challenge_sweeper;
  use crate::components::services::host_registration::{
      publish_on_start, publish_registration_at_start,

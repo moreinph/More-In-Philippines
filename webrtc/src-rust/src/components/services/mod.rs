@@ -12,10 +12,13 @@ pub mod booking_reminder;
 pub mod brand_icon;
 pub mod brand_palette;
 pub mod bug_log;
+#[cfg(feature = "sync")]
+pub mod calendar_writeback;
 pub mod challenge_sweeper;
 pub mod chunk_store;
 pub mod claim_code;
 pub mod evidence_keys;
+pub mod external_calendar;
 pub mod gcs_signer;
 pub mod guest_link;
 pub mod host_registration;

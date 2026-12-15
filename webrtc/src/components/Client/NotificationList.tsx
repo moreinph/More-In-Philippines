@@ -18,6 +18,7 @@ import PaidOutlinedIcon from '@mui/icons-material/PaidOutlined';
 import PaymentsOutlinedIcon from '@mui/icons-material/PaymentsOutlined';
 import PersonAddAltOutlinedIcon from '@mui/icons-material/PersonAddAltOutlined';
 import PersonOffOutlinedIcon from '@mui/icons-material/PersonOffOutlined';
+import SyncProblemOutlinedIcon from '@mui/icons-material/SyncProblemOutlined';
 import SystemUpdateAltOutlinedIcon from '@mui/icons-material/SystemUpdateAltOutlined';
 import VpnKeyOffOutlinedIcon from '@mui/icons-material/VpnKeyOffOutlined';
 import VpnKeyOutlinedIcon from '@mui/icons-material/VpnKeyOutlined';
@@ -55,6 +56,9 @@ const NOTIFICATION_ICON: Record<NotificationType, SvgIconComponent> = {
   payment_received: PaymentsOutlinedIcon,
   room_knock: MeetingRoomOutlinedIcon,
   release_available: SystemUpdateAltOutlinedIcon,
+  calendar_event_removed: EventBusyOutlinedIcon,
+  calendar_write_paused: SyncProblemOutlinedIcon,
+  calendar_conflict: EventRepeatIcon,
 };
 
 interface NotificationListProps {

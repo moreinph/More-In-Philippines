@@ -16,8 +16,12 @@ use crate::components::authentication::calendar_task_guard::{
 };
 use crate::components::authentication::global_auth::{check_auth_bearer, claims_from_req};
 use crate::components::authentication::lawyer_auth::is_approved_lawyer;
+use crate::components::database::slot_guard::{
+    lock_lawyer_slots, slot_conflicts, ConflictExclusions,
+};
 use crate::components::errors::ApiError;
 use crate::components::services::audit_log::{log_event, LogEventParams};
+use crate::components::services::external_calendar::{external_slots, Audience};
 use crate::components::services::notifications::{
     create_notification, CreateNotificationParams, NotifType,
 };
@@ -352,6 +356,7 @@ async fn lawyer_page(
 // Reserves a time slot for a short-lived 'pending' hold for the authenticated end-user
 // before payment, makes the partial unique index atomic
 // a second end-user going for the same slot gets a 409 CONFLICT and never reaches payment.
+// A window that overlaps a booking or an unavailable block is refused with `SLOT_CONFLICT`.
 pub async fn reserve_slot(
     req: HttpRequest,
     slot: web::Json<NewBookedSlot>,
@@ -384,10 +389,26 @@ pub async fn reserve_slot(
         ));
     }
 
+    // Reads the lawyer's own calendar again before the time is taken (FR-39). Before the
+    // transaction: it waits on the network, and no lock may be held meanwhile.
+    #[cfg(feature = "sync")]
+    crate::components::services::calendar_writeback::refresh_before_booking(
+        pool.get_ref(),
+        slot.lawyer_id as i64,
+    )
+    .await;
+
     let mut tx = pool.begin().await.map_err(|e| {
         error!(error = ?e, "failed to begin reserve tx");
         ApiError::Db(e)
     })?;
+
+    lock_lawyer_slots(&mut tx, slot.lawyer_id)
+        .await
+        .map_err(|e| {
+            error!(error = ?e, "failed to take lawyer slot lock on reserve");
+            ApiError::Db(e)
+        })?;
 
     // Release any stale (expired) pending hold on this exact slot so it can be re-claimed.
     sqlx::query!(
@@ -405,6 +426,45 @@ pub async fn reserve_slot(
         error!(error = ?e, "failed to release stale holds");
         ApiError::Db(e)
     })?;
+
+    // The unique index below only stops an identical window. A partial overlap with a booking
+    // or an unavailable block is refused here, under the per-lawyer lock. A client's own booking
+    // of this exact window skips the check so it still gets the idempotent "already_booked".
+    let own_booking_here: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM public.lawyer_time_slots
+         WHERE lawyer_id = $1 AND start_time = $2 AND end_time = $3
+           AND client_id = $4 AND status = 'booked')",
+    )
+    .bind(slot.lawyer_id as i64)
+    .bind(slot.start_time)
+    .bind(slot.end_time)
+    .bind(client_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        error!(error = ?e, "failed to read own booking on reserve");
+        ApiError::Db(e)
+    })?;
+
+    if !own_booking_here
+        && slot_conflicts(
+            &mut tx,
+            slot.lawyer_id as i64,
+            slot.start_time,
+            slot.end_time,
+            ConflictExclusions::pending_of(client_id),
+        )
+        .await
+        .map_err(|e| {
+            error!(error = ?e, "failed to check slot conflict on reserve");
+            ApiError::Db(e)
+        })?
+    {
+        return Err(ApiError::ConflictWithCode(
+            "This time is no longer available. Please choose another time.".into(),
+            "SLOT_CONFLICT",
+        ));
+    }
 
     // Claim the slot as a hold sized to the payment method's own expiry window: on-chain
     // BTCPay checkouts are valid for 24 hours, Lightning invoices for 30 minutes. ON
@@ -672,6 +732,16 @@ pub async fn get_lawyer_unavailable_slots(
         })
         .collect();
     slots.extend(booked);
+    // Time already taken in the lawyer's own connected calendar. A failure here must not be
+    // swallowed: serving the page without these blocks would let a client book a taken time.
+    slots.extend(
+        external_slots(pool.get_ref(), lawyer_id_i64, Audience::Public, None)
+            .await
+            .map_err(|e| {
+                error!(error = ?e, "database query failed while fetching external blocks");
+                ApiError::Db(e)
+            })?,
+    );
     slots.sort_by(|a, b| a.start_time.cmp(&b.start_time));
 
     let npub = sqlx::query_as!(
@@ -790,6 +860,14 @@ pub async fn get_my_unavailable_slots(
         })
         .collect();
     slots.extend(booked);
+    slots.extend(
+        external_slots(pool.get_ref(), lawyer_id_i64, Audience::Owner, from)
+            .await
+            .map_err(|e| {
+                error!(error = ?e, "database query failed while fetching my external blocks");
+                ApiError::Db(e)
+            })?,
+    );
     slots.sort_by(|a, b| a.start_time.cmp(&b.start_time));
 
     Ok(HttpResponse::Ok().json(slots))
@@ -1031,6 +1109,15 @@ pub async fn add_booked_slot(
         }
     }
 
+    // Reads the lawyer's own calendar again before the time is taken (FR-39). Before the
+    // transaction: it waits on the network, and no lock may be held meanwhile.
+    #[cfg(feature = "sync")]
+    crate::components::services::calendar_writeback::refresh_before_booking(
+        pool.get_ref(),
+        slot.lawyer_id as i64,
+    )
+    .await;
+
     let mut tx = pool.begin().await.map_err(|e| {
         error!(error = ?e, "failed to begin booking tx");
         ApiError::Db(e)
@@ -1164,6 +1251,32 @@ pub async fn add_booked_slot(
         error!(error = ?e, "failed to clear expired holds");
         ApiError::Db(e)
     })?;
+
+    // Only the fresh-insert path is guarded. Promoting the client's own hold (above) is not
+    // re-checked: they have paid for a window that passed this check when it was reserved.
+    lock_lawyer_slots(&mut tx, slot.lawyer_id)
+        .await
+        .map_err(|e| {
+            error!(error = ?e, "failed to take lawyer slot lock on booking");
+            ApiError::Db(e)
+        })?;
+    if slot_conflicts(
+        &mut tx,
+        slot.lawyer_id as i64,
+        slot.start_time,
+        slot.end_time,
+        ConflictExclusions::pending_of(client_id),
+    )
+    .await
+    .map_err(|e| {
+        error!(error = ?e, "failed to check slot conflict on booking");
+        ApiError::Db(e)
+    })? {
+        return Err(ApiError::ConflictWithCode(
+            "This time is no longer available. Please choose another time.".into(),
+            "SLOT_CONFLICT",
+        ));
+    }
 
     let inserted = sqlx::query!(
         "INSERT INTO public.lawyer_time_slots

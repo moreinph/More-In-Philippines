@@ -37,6 +37,9 @@ export const NOTIFICATION_TYPES = [
   'room_knock',
   'probono_requested',
   'release_available',
+  'calendar_event_removed',
+  'calendar_write_paused',
+  'calendar_conflict',
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

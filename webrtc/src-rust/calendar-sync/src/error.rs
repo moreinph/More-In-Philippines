@@ -52,12 +52,30 @@ pub enum Error {
     /// same rule: no event text, no URLs.
     #[error("storage error: {0}")]
     Store(String),
+    /// A source address was refused: not https, not a public domain name, or it carries
+    /// credentials or an unusual port. Says nothing about the address itself (NFR-1).
+    #[error("source address not allowed")]
+    UnsafeUrl,
     /// A two-way write target refused or failed a request.
     #[error("{}", match status {
             Some(s) => format!("write target failed with HTTP {s}"),
             None => "write target unreachable".to_owned(),
     })]
     Target { status: Option<u16> },
+}
+
+#[cfg(feature = "sync")]
+impl Error {
+    /// True when a write target refused our credential (revoked, expired or wrong), which pauses
+    /// outbound sync instead of retrying (FR-32).
+    pub fn is_credential_rejected(&self) -> bool {
+        matches!(
+            self,
+            Error::Target {
+                status: Some(401 | 403)
+            }
+        )
+    }
 }
 
 #[cfg(test)]

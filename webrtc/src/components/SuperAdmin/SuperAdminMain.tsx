@@ -29,6 +29,7 @@ import ServerLogsPage from "./ServerLogs/ServerLogsPage";
 import TabPermissionsEditor from "./TabPermissions/TabPermissionsEditor";
 import ProfileBadge from "../ProfileSettings/components/ProfileBadge";
 import BrandingPanel from "./Branding/BrandingPanel";
+import UpdatesPage from "./Updates/UpdatesPage";
 import { TAB_ORDER, TAB_META, TabKey } from "./tabCatalog";
 import { HostPageHeader, WIDE_SCREEN_ZOOM } from "./hostChrome";
 import { hostPageTitle } from "./hostPageTitle";
@@ -67,6 +68,7 @@ const TAB_RENDERERS: Record<TabKey, () => React.ReactNode> = {
     </>
   ),
   branding: () => <BrandingPanel />,
+  updates: () => <UpdatesPage />,
 };
 
 const ROLE_LABELS: Record<string, string> = {
