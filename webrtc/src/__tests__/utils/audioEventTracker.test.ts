@@ -25,12 +25,19 @@ describe("audioEventTracker", () => {
     tr.record("mic-track-muted");
     c.advance(5_100);
     tr.record("mic-track-unmuted");
-    tr.record("remote-track-muted", undefined, "peer-aaaaaaaaaaaa");
+    tr.record("remote-track-muted", undefined, "22-1733050000000-0f8fad5b-aaaaaaaa");
     c.advance(700);
-    tr.record("remote-track-unmuted", undefined, "peer-aaaaaaaaaaaa");
+    tr.record("remote-track-unmuted", undefined, "22-1733050000000-0f8fad5b-aaaaaaaa");
     const ev = tr.drain().events;
     expect(ev[1]).toMatchObject({ e: "mic-track-unmuted", d: { gap_ms: 5_100 } });
-    expect(ev[3]).toMatchObject({ e: "remote-track-unmuted", p: "peer-aaa", d: { gap_ms: 700 } });
+    expect(ev[3]).toMatchObject({ e: "remote-track-unmuted", p: "aaaaaaaa", d: { gap_ms: 700 } });
+  });
+
+  it("keeps trailing 8 chars of peer ids so same-room peers do not collide", () => {
+    const tr = createAudioEventTracker();
+    tr.record("remote-track-muted", undefined, "22-1733050000000-0f8fad5b-41f79ca6");
+    tr.record("remote-track-muted", undefined, "22-1733050000000-0f8fad5b-aba341ae");
+    expect(tr.drain().events.map((e) => e.p)).toEqual(["41f79ca6", "aba341ae"]);
   });
 
   it("caps at 20 per minute and counts the rest as dropped", () => {

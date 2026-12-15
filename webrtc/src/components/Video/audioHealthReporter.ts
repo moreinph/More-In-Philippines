@@ -125,7 +125,8 @@ export function createAudioHealthReporter(
     },
     onAudioSample(s: AudioSample) {
       try {
-        const p = s.peerId.slice(0, 8);
+        // Trailing 8 chars match the server's short_id and conn-monitor; real ids share a <room>-<epoch> prefix.
+        const p = s.peerId.slice(-8);
         const cur = peers.get(p) ?? {
           p, dropouts: {}, worstConcealedPct: 0, worstAudibleConcealedPct: 0, inLossPct: 0, remoteLossPct: 0,
           rttMs: 0, playoutSynthMs: 0, jitterMs: 0, latePct: 0, path: s.path,
