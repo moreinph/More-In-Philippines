@@ -260,13 +260,6 @@ services:
       PROBONO_CODE_HMAC_KEY: ${PROBONO_CODE_HMAC_KEY:-}
       # PAYMENT_GATE: unset means paid booking is refused and pro bono is the only route.
       PAYMENTS_ENABLED: ${PAYMENTS_ENABLED:-}
-      # The platform's own BTCPay: optional, payments on or off. Only old platform-custodial
-      # invoices are read from it; XBTPay receives into lawyers' own stores (config.rs test
-      # payments_on_no_longer_requires_platform_btcpay).
-      PLATFORM_WALLET: ${PLATFORM_WALLET:-}
-      BTCPAY_URL: ${BTCPAY_URL:-}
-      BTCPAY_API_KEY: ${BTCPAY_API_KEY:-}
-      BTCPAY_STORE_ID: ${BTCPAY_STORE_ID:-}
       # The paywall decrypts each lawyer's stored XBTPay key with it (encrypt.rs); without it every
       # XBTPay invoice fails 500 CRYPTO_KEY_UNAVAILABLE and NWC wallets can't connect. Must equal
       # the backend's value, which encrypted them.
@@ -291,7 +284,6 @@ services:
       ONCHAIN_POLL_SECONDS: ${ONCHAIN_POLL_SECONDS:-}
       ONCHAIN_MAX_AMOUNT_OFFSET_SATS: ${ONCHAIN_MAX_AMOUNT_OFFSET_SATS:-}
       ONCHAIN_EXPIRED_AMOUNT_HOLD_HOURS: ${ONCHAIN_EXPIRED_AMOUNT_HOLD_HOURS:-}
-      PLATFORM_FEE_PERCENTAGE: ${PLATFORM_FEE_PERCENTAGE:-}
       NO_COLOR: "1" # same reason as the backend
     logging: *logging
     volumes:

@@ -3,7 +3,6 @@
 //! load. This runs when the server starts or restarts after a deploy, and the symptoms are
 //! "payments unavailable" or a Bitcoin option that never appears.
 use crate::payments_gate::payments_enabled;
-use crate::services::btcpay::BtcPayClient;
 use crate::services::electrum::ElectrumSettings;
 use crate::services::onchain_watcher::OnchainSettings;
 use crate::services::probono_code::CodeKey;
@@ -18,19 +17,6 @@ use std::time::Instant;
 #[derive(Clone)]
 pub struct Config {
     pub database_url: String,
-    pub platform_fee_percentage: f64,
-
-    // BTCPay replaces both Alby Hub and LDK Node
-    pub btcpay_url: String,
-    pub btcpay_api_key: String,
-    pub btcpay_store_id: String,
-
-    // Platform's own Lightning address (for receiving — still needed for LNURL forwarding)
-    pub platform_wallet: String,
-
-    // All four of platform_wallet / btcpay_url / btcpay_api_key / btcpay_store_id are set. Now
-    // only needed to read old platform-custodial invoices; when false, those answer 503.
-    pub btcpay_configured: bool,
 
     // The platform's XBTPay server. When set, every lawyer's store lives on it: lawyers save
     // only a store ID and key, and their own saved store URL is ignored, so no one can point
@@ -93,7 +79,6 @@ impl Config {
 
         let probono_code_key = CodeKey::from_env()?;
 
-        let payment = payment_settings(|name| env::var(name).ok(), payments_enabled())?;
         let xbtpay_url = xbtpay_url(
             |name| env::var(name).ok(),
             &crate::services::btcpay::ssrf_allow_listed_hosts(),
@@ -109,14 +94,6 @@ impl Config {
         let ln_node = ln_node_settings(|name| env::var(name).ok())?;
         let (bridge_enabled, bridge_poll_seconds) = bridge_settings(|name| env::var(name).ok())?;
 
-        // Platform fee is being phased out: the fee is now forced to 0 in the payment
-        // handlers regardless of this value (see invoice.rs / btcpay_onchain.rs). The env
-        // var is optional and retained only for startup display / backward-compat.
-        let platform_fee_percentage = env::var("PLATFORM_FEE_PERCENTAGE")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(0.0);
-
         // Standard client — no invalid cert bypass needed with BTCPay
         let http_client = Client::builder()
             .timeout(std::time::Duration::from_secs(30))
@@ -125,12 +102,6 @@ impl Config {
 
         Ok(Self {
             database_url,
-            platform_wallet: payment.platform_wallet,
-            platform_fee_percentage,
-            btcpay_url: payment.btcpay_url,
-            btcpay_api_key: payment.btcpay_api_key,
-            btcpay_store_id: payment.btcpay_store_id,
-            btcpay_configured: payment.configured,
             xbtpay_url,
             xbtpay_create_user_key,
             xbtpay_invite_delivery,
@@ -147,24 +118,9 @@ impl Config {
         })
     }
 
-    /// Build a BtcPayClient from config — call this in handlers
-    pub fn btcpay_client(&self) -> BtcPayClient {
-        BtcPayClient::new(
-            self.btcpay_url.clone(),
-            self.btcpay_api_key.clone(),
-            self.btcpay_store_id.clone(),
-        )
-    }
-
     pub fn print_startup_info(&self, use_https: bool) {
         let protocol = if use_https { "https" } else { "http" };
         println!("🚀 Lightning Paywall running at {protocol}://localhost:8084");
-        println!("💰 Platform fee: {:.1}%", self.platform_fee_percentage);
-        if self.btcpay_configured {
-            println!("🏦 Platform wallet: {}", self.platform_wallet);
-            println!("₿  BTCPay Server: {}", self.btcpay_url);
-            println!("🏪 BTCPay Store: {}", self.btcpay_store_id);
-        }
         match &self.xbtpay_url {
             Some(url) => println!("🏪 XBTPay: {url} (lawyers' stores)"),
             None => println!("🏪 XBTPay: not set (lawyers' own BTCPay URLs are used)"),
@@ -205,53 +161,6 @@ impl Config {
         );
         println!();
     }
-}
-
-/// The settings only paid booking uses. Pro bono codes need none of them.
-const PAYMENT_VARS: [&str; 4] = [
-    "PLATFORM_WALLET",
-    "BTCPAY_URL",
-    "BTCPAY_API_KEY",
-    "BTCPAY_STORE_ID",
-];
-
-struct PaymentSettings {
-    platform_wallet: String,
-    btcpay_url: String,
-    btcpay_api_key: String,
-    btcpay_store_id: String,
-    configured: bool,
-}
-
-/// The platform's own BTCPay, used only to read old platform-custodial invoices. It was required
-/// with payments on while the custodial forwarders ran; XBTPay only receives into lawyers' own
-/// stores, so it is optional now. A blank value counts as missing. `get` is a parameter so tests
-/// don't touch process env.
-fn payment_settings(
-    get: impl Fn(&str) -> Option<String>,
-    _payments_on: bool,
-) -> Result<PaymentSettings, String> {
-    let [platform_wallet, btcpay_url, btcpay_api_key, btcpay_store_id] =
-        PAYMENT_VARS.map(|name| get(name).filter(|v| !v.trim().is_empty()));
-
-    let missing: Vec<&str> = PAYMENT_VARS
-        .iter()
-        .zip([
-            &platform_wallet,
-            &btcpay_url,
-            &btcpay_api_key,
-            &btcpay_store_id,
-        ])
-        .filter_map(|(name, value)| value.is_none().then_some(*name))
-        .collect();
-
-    Ok(PaymentSettings {
-        platform_wallet: platform_wallet.unwrap_or_default(),
-        btcpay_url: btcpay_url.unwrap_or_default(),
-        btcpay_api_key: btcpay_api_key.unwrap_or_default(),
-        btcpay_store_id: btcpay_store_id.unwrap_or_default(),
-        configured: missing.is_empty(),
-    })
 }
 
 /// XBTPAY_URL, trimmed and without a trailing slash. Plain http is refused unless its host is
@@ -312,7 +221,7 @@ fn invite_delivery(get: impl Fn(&str) -> Option<String>) -> Result<InviteDeliver
 
 /// Settings for on-chain payments to static addresses. Both ELECTRUM_URL and ONCHAIN_NETWORK
 /// unset means the feature is off (None). Set but incomplete or invalid is a mistake: with
-/// payments on it stops startup, like payment_settings; with payments off it's logged and the
+/// payments on it stops startup; with payments off it's logged and the
 /// feature stays off, so a typo can't take down the pro bono-only paywall.
 fn onchain_settings(
     get: impl Fn(&str) -> Option<String>,
@@ -558,48 +467,6 @@ mod tests {
                 .iter()
                 .find(|(n, _)| *n == name)
                 .map(|(_, v)| v.to_string())
-        }
-    }
-
-    const ALL_FOUR: &[(&str, &str)] = &[
-        ("PLATFORM_WALLET", "platform@example.com"),
-        ("BTCPAY_URL", "https://btcpay.example.com"),
-        ("BTCPAY_API_KEY", "key"),
-        ("BTCPAY_STORE_ID", "store"),
-    ];
-
-    #[test]
-    fn payments_off_starts_without_any_payment_settings() {
-        let s = payment_settings(env_of(&[]), false).unwrap();
-        assert!(!s.configured);
-        assert!(s.btcpay_url.is_empty() && s.platform_wallet.is_empty());
-    }
-
-    #[test]
-    fn payments_on_no_longer_requires_platform_btcpay() {
-        let s = payment_settings(env_of(&[("BTCPAY_URL", "https://x")]), true).unwrap();
-        assert!(!s.configured);
-    }
-
-    #[test]
-    fn all_four_set_means_configured_whether_payments_are_on_or_off() {
-        for on in [true, false] {
-            let s = payment_settings(env_of(ALL_FOUR), on).unwrap();
-            assert!(s.configured);
-            assert_eq!(s.btcpay_store_id, "store");
-        }
-    }
-
-    #[test]
-    fn a_blank_value_counts_as_missing() {
-        let pairs: &'static [(&str, &str)] = &[
-            ("PLATFORM_WALLET", "   "),
-            ("BTCPAY_URL", "https://btcpay.example.com"),
-            ("BTCPAY_API_KEY", "key"),
-            ("BTCPAY_STORE_ID", "store"),
-        ];
-        for on in [true, false] {
-            assert!(!payment_settings(env_of(pairs), on).unwrap().configured);
         }
     }
 

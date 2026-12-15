@@ -73,11 +73,6 @@ XBTPAY_CREATE_USER_KEY|optional|payments
 XBTPAY_INVITE_DELIVERY|optional|payments
 ELECTRUM_URL|optional|payments
 ELECTRUM_TLS_VALIDATE|optional|payments
-BTCPAY_URL|optional|payments
-BTCPAY_API_KEY|optional|payments
-BTCPAY_STORE_ID|optional|payments
-PLATFORM_WALLET|optional|payments
-PLATFORM_FEE_PERCENTAGE|optional|payments
 LN_NODE_REST_URL|optional|payments: Lightning offers
 LN_NODE_MACAROON_PATH|optional|payments: Lightning offers
 LN_NODE_TLS_CERT_PATH|optional|payments: Lightning offers

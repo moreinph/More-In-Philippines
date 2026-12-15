@@ -25,7 +25,6 @@ interface OnchainPayment {
   lawyer_amount_sats: number;
   paid: boolean;
   txid: string | null;
-  forward_txid: string | null;
   status: 'forwarded' | 'paid' | 'confirming' | 'expired' | 'waiting';
   expired: boolean;
   expires_at: string;
@@ -153,7 +152,7 @@ export default function GainPage() {
                       <Box sx={{ flex: 1, minWidth: 0 }}>
                         <Typography sx={{ fontSize: 13, fontWeight: 600, color: STATUS_TONE[p.status], textTransform: 'capitalize' }}>{p.status}</Typography>
                         <Typography noWrap sx={{ fontFamily: '"DM Mono", monospace', fontSize: 12, color: 'text.secondary' }}>
-                          {p.forward_txid || p.txid || '—'}
+                          {p.txid || '—'}
                         </Typography>
                       </Box>
                       <Typography sx={{ fontFamily: '"DM Mono", monospace', fontSize: 15, fontWeight: 500, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
@@ -211,7 +210,7 @@ export default function GainPage() {
                       noWrap
                       sx={{ flex: 1, minWidth: 120, fontFamily: 'monospace' }}
                     >
-                      {p.forward_txid || p.txid || '—'}
+                      {p.txid || '—'}
                     </Typography>
                   </Box>
                 ))}

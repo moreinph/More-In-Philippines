@@ -19,11 +19,9 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ErrorIcon from '@mui/icons-material/Error';
 import { paywallFetch } from '../../Utils/paywallClient';
-import { showAlert } from '../../Utils/AlertContext';
 
 interface OnchainPaymentSuccessData {
   incoming_txid: string;
-  forward_txid: string | null;
   amount_sats: number;
   confirmations: number;
 }
@@ -42,7 +40,6 @@ interface OnchainPaymentResponse {
   address: string;
   qr_svg: string;
   message: string;
-  platform_fee_percentage: number;
   expires_at: string;
 }
 
@@ -50,18 +47,15 @@ interface PaymentStatusResponse {
   payment_id: number;
   address: string;
   amount_received_sats: number | null;
-  platform_fee_sats: number | null;
   lawyer_amount_sats: number | null;
   // BTCPay uses paid=true for "Settled" — does NOT return raw confirmation counts
   paid: boolean;
   confirmations: number | null;
   txid: string | null;
-  forward_txid: string | null;
   status: 'waiting' | 'confirming' | 'paid' | 'expired' | 'forwarded';
   message: string;
   expires_at: string;
   expired: boolean;
-  forward_error?: string | null;
 }
 
 // Removed 'forwarding' — paid=true jumps straight to success from user's perspective
@@ -180,26 +174,8 @@ export default function OnchainPaymentModal({
       return;
     }
 
-    if (data.forward_error && data.paid) {
-      setError(
-        `⚠️ PAYMENT STUCK: Forward failed.\n\n` +
-        `Error: ${data.forward_error}\n\n` +
-        `Your payment was received but cannot be forwarded to the lawyer automatically. ` +
-        `Manual processing required.\n\n` +
-        `📋 Save this info:\n` +
-        `Payment ID: ${data.payment_id}\n` +
-        `Incoming TXID: ${data.txid}\n` +
-        `Amount: ${data.amount_received_sats?.toLocaleString()} sats\n\n` +
-        `Please contact support immediately.`
-      );
-      stopPolling();
-      setStep('confirming');
-      return;
-    }
-
     if (data.txid) {
-      // SUCCESS: BTCPay paid=true means fully settled — show success immediately,
-      // no need to wait for forward_txid since forwarding happens in background
+      // BTCPay paid=true means fully settled, so success shows at once.
       if (data.paid) {
         stopPolling();
         setStep('success');
@@ -208,7 +184,6 @@ export default function OnchainPaymentModal({
           try {
             await onPaymentSuccess({
               incoming_txid: data.txid || '',
-              forward_txid: data.forward_txid,
               amount_sats: data.amount_received_sats || 0,
               confirmations: data.confirmations || 0,
             });
@@ -299,7 +274,6 @@ export default function OnchainPaymentModal({
           address: data.address,
           qr_svg: '',
           message: '',
-          platform_fee_percentage: 10,
           expires_at: data.expires_at
         });
         await handleStatusData(data);
@@ -357,19 +331,15 @@ export default function OnchainPaymentModal({
   // Two-state progress bar: detected → confirmed
   const renderProgressBar = () => {
     if (!status?.txid) return null;
-    const hasForwardError = !!(status.forward_error && status.paid);
     const percentage = status.paid ? 100 : 33;
-    const label = hasForwardError ? 'STUCK - Forward Failed' :
-      status.paid ? 'Payment Confirmed!' : 'Transaction Detected';
-    const barColor: 'error' | 'success' | 'primary' = hasForwardError ? 'error' : status.paid ? 'success' : 'primary';
+    const label = status.paid ? 'Payment Confirmed!' : 'Transaction Detected';
+    const barColor: 'success' | 'primary' = status.paid ? 'success' : 'primary';
 
     return (
       <Box>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
-          <Typography variant="caption" sx={{ fontWeight: 600 }} color={hasForwardError ? 'error' : 'text.primary'}>
-            Status {hasForwardError && '⚠️'}
-          </Typography>
-          <Typography variant="caption" color={hasForwardError ? 'error' : 'text.secondary'}>{label}</Typography>
+          <Typography variant="caption" sx={{ fontWeight: 600 }}>Status</Typography>
+          <Typography variant="caption" color="text.secondary">{label}</Typography>
         </Box>
         <LinearProgress variant="determinate" value={percentage} color={barColor} sx={{ height: 8, borderRadius: 1 }} />
         <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 0.5 }}>
@@ -454,9 +424,8 @@ export default function OnchainPaymentModal({
             ) : (
               <Stack spacing={1} sx={{ maxHeight: historyMaxHeight, overflowY: 'auto', pr: 0.5 }}>
                 {previousPayments.map((payment) => {
-                  const hasError = !!(payment.forward_error && payment.paid);
                   const isPaid = payment.paid;
-                  const accent = hasError ? 'error.main' : isPaid ? 'success.main' : payment.txid ? 'primary.main' : 'text.disabled';
+                  const accent = isPaid ? 'success.main' : payment.txid ? 'primary.main' : 'text.disabled';
                   return (
                     <Card key={payment.payment_id} variant="outlined" className="accent-edge" sx={{ borderLeft: 4, borderLeftColor: accent, flexShrink: 0 }}>
                       <CardActionArea onClick={() => loadPaymentById(payment.payment_id)}>
@@ -466,9 +435,9 @@ export default function OnchainPaymentModal({
                             <Typography
                               variant="caption"
                               sx={{ fontWeight: 600 }}
-                              color={hasError ? 'error' : isPaid ? 'success.main' : payment.txid ? 'primary' : 'text.secondary'}
+                              color={isPaid ? 'success.main' : payment.txid ? 'primary' : 'text.secondary'}
                             >
-                              {hasError ? '⚠️ Failed' : isPaid ? '✓ Confirmed' : payment.txid ? 'Pending' : payment.status}
+                              {isPaid ? '✓ Confirmed' : payment.txid ? 'Pending' : payment.status}
                             </Typography>
                           </Box>
                           {payment.amount_received_sats !== null && (
@@ -479,9 +448,6 @@ export default function OnchainPaymentModal({
                               ? `${payment.txid.substring(0, 20)}...`
                               : payment.address.substring(0, 20) + '...'}
                           </Typography>
-                          {hasError && (
-                            <Typography variant="caption" sx={{ color:"error", display:"block", fontWeight: 600 }} >⚠️ Forward failed - needs manual processing</Typography>
-                          )}
                         </CardContent>
                       </CardActionArea>
                     </Card>
@@ -639,7 +605,7 @@ export default function OnchainPaymentModal({
                 {error ? 'Payment Issue Detected' : 'Transaction Detected'}
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                {error ? 'Payment stuck - manual intervention required' : 'Waiting for network confirmation…'}
+                {error ? 'Checking this payment failed. Try Refresh.' : 'Waiting for network confirmation…'}
               </Typography>
             </Box>
             {!error && (
@@ -667,20 +633,7 @@ export default function OnchainPaymentModal({
             </Card>
             {error && (
               <Alert severity="error" icon={<ErrorIcon />}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>FORWARD FAILED</Typography>
                 <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{error}</Typography>
-                <Button
-                  variant="contained"
-                  color="error"
-                  fullWidth
-                  size="small"
-                  sx={{ mt: 1.5 }}
-                  onClick={() => {
-                    const info = `Payment ID: ${paymentData?.id}\nTXID: ${status.txid}\nAmount: ${status.amount_received_sats?.toLocaleString()} sats\nError: ${status.forward_error}`;
-                    navigator.clipboard.writeText(info);
-                    showAlert('Support information copied to clipboard!', 'success');
-                  }}
-                >Copy Support Info</Button>
               </Alert>
             )}
             {renderRefreshButton()}
@@ -688,7 +641,7 @@ export default function OnchainPaymentModal({
           </Stack>
         )}
 
-        {/* SUCCESS — paid=true from BTCPay, forwarding happens silently in background */}
+        {/* SUCCESS — paid=true from BTCPay */}
         {step === 'success' && status && (
           <Box sx={{ textAlign: 'center' }}>
             {cameFromHistory && (
@@ -737,62 +690,8 @@ export default function OnchainPaymentModal({
             <ErrorIcon color="error" sx={{ fontSize: 64, mb: 1 }} />
             <Typography variant="h5" color="error" sx={{ fontWeight: 700, mb: 0.5 }}>Payment Expired</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-              {status?.txid && status?.paid
-                ? 'Payment received but forwarding expired'
-                : 'This payment address has expired without receiving funds'}
+              This payment address has expired without receiving funds
             </Typography>
-            {status?.txid && status?.paid && (
-              <Alert severity="error" sx={{ textAlign: 'left', mb: 2 }}>
-                <Typography variant="body2" sx={{ mb: 1.5 }}>
-                  Your payment was confirmed on the blockchain, but automatic forwarding failed. <strong>Please contact support with the information below.</strong>
-                </Typography>
-                <Box sx={{ bgcolor: 'background.paper', border: 1, borderColor: 'divider', borderRadius: 1, p: 1.5, mb: 1.5 }}>
-                  <Typography variant="caption" sx={{ color: "error.main", display: "block", fontWeight: 600 }}>PAYMENT INFORMATION:</Typography>
-                  <Box sx={{ mt: 1 }}>
-                    <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>Payment ID:</Typography>
-                    <Typography variant="caption" sx={{ fontFamily: 'monospace', wordBreak: 'break-all', display:"block"}}>{paymentData?.id || 'N/A'}</Typography>
-                  </Box>
-                  <Box sx={{ mt: 1 }}>
-                    <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>Transaction ID:</Typography>
-                    <Typography variant="caption" sx={{ fontFamily: 'monospace', wordBreak: 'break-all', display:"block" }}>{status.txid}</Typography>
-                  </Box>
-                  <Box sx={{ mt: 1 }}>
-                    <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>Amount Sent:</Typography>
-                    <Typography variant="body2" color="error" sx={{ fontWeight: 600 }}>{status.amount_received_sats?.toLocaleString() || 'N/A'} sats</Typography>
-                  </Box>
-                  <Box sx={{ mt: 1 }}>
-                    <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>Lawyer ID:</Typography>
-                    <Typography variant="caption" sx={{ display:"block" }}>{lawyerId}</Typography>
-                  </Box>
-                  {status.forward_error && (
-                    <Box sx={{ mt: 1 }}>
-                      <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>Error:</Typography>
-                      <Typography variant="caption" sx={{ color: "error.main", display: "block", fontStyle: 'italic' }}>{status.forward_error}</Typography>
-                    </Box>
-                  )}
-                </Box>
-                <Button
-                  variant="contained"
-                  color="error"
-                  fullWidth
-                  onClick={() => {
-                    const supportInfo =
-                      `MANUAL PROCESSING REQUEST\n\n` +
-                      `Payment ID: ${paymentData?.id || 'N/A'}\n` +
-                      `Transaction ID: ${status.txid}\n` +
-                      `Amount Sent: ${status.amount_received_sats?.toLocaleString() || 'N/A'} sats\n` +
-                      `Lawyer ID: ${lawyerId}\n` +
-                      `Lawyer Amount: ${status.lawyer_amount_sats?.toLocaleString() || 'N/A'} sats\n` +
-                      `Platform Fee: ${status.platform_fee_sats?.toLocaleString() || 'N/A'} sats\n` +
-                      `${status.forward_error ? `Error: ${status.forward_error}\n` : ''}\n` +
-                      `Date: ${new Date().toISOString()}`;
-                    navigator.clipboard.writeText(supportInfo);
-                    showAlert('Payment information copied to clipboard!\n\nPlease send this to support for manual processing.', 'success');
-                  }}
-                >Copy Support Information</Button>
-                <Typography variant="caption" sx={{ color: "error.main", display: "block", fontStyle: 'italic', mt: 1 }}>💡 Click above to copy all details, then contact support for manual forwarding.</Typography>
-              </Alert>
-            )}
             <Stack spacing={1}>
               <Button
                 variant="contained"

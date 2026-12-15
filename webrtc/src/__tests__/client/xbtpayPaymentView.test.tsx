@@ -333,7 +333,7 @@ describe("PaymentPaidView for a static-address payment", () => {
   it("keeps calling the reference a Bitcoin transaction, since only XBTPay sends paidVia", () => {
     render(
       <ThemeProvider theme={lightTheme}>
-        <PaymentPaidView when="" amountSats={50000} paidVia={null} reference="abc123" forwardError={null} onDone={() => {}} />
+        <PaymentPaidView when="" amountSats={50000} paidVia={null} reference="abc123" onDone={() => {}} />
       </ThemeProvider>,
     );
     expect(screen.getByText("The Bitcoin transaction ID.")).toBeInTheDocument();
