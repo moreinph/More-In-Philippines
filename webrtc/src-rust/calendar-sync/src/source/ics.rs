@@ -206,6 +206,13 @@ fn parse_times(event: &Event, fallback: Tz) -> Result<Times> {
     }
 }
 
+/// The window of one event, for the write side reading back what it wrote. Not for the
+/// import: that path also expands recurrence and skips our own events.
+#[cfg(feature = "sync")]
+pub(crate) fn event_window(event: &Event) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+    parse_times(event, Tz::UTC).map(|t| (t.start, t.end))
+}
+
 fn date_time_to_utc(dt: &CalendarDateTime, fallback: Tz) -> Result<DateTime<Utc>> {
     match dt {
         CalendarDateTime::Utc(t) => Ok(*t),

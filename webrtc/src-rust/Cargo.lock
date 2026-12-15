@@ -1380,6 +1380,7 @@ dependencies = [
  "chrono-tz",
  "csv",
  "icalendar",
+ "quick-xml",
  "reqwest",
  "serde_json",
  "thiserror 2.0.21",
@@ -4637,6 +4638,15 @@ dependencies = [
  "wasi 0.11.1+wasi-snapshot-preview1",
  "web-sys",
  "winapi",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.39.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdcc8dd4e2f670d309a5f0e83fe36dfdc05af317008fea29144da1a2ac858e5e"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

@@ -37,3 +37,15 @@ pub mod sync;
 pub use public::{check_url, is_public_ip, public_client, sync_public};
 #[cfg(feature = "fetch")]
 pub use sync::{SyncOutcome, sync_source, sync_source_at};
+
+#[cfg(feature = "sync")]
+pub mod write;
+#[cfg(feature = "sync")]
+pub use write::caldav::CaldavTarget;
+#[cfg(feature = "sync")]
+pub use write::reconcile::{Alert, ReconcileConfig, ReconcileReport, reconcile, remove_all_ours};
+#[cfg(feature = "sync")]
+pub use write::{
+    Booking, BookingStatus, Fingerprint, Mapping, MemoryTarget, MemoryWriteStore, OutboundEvent,
+    RemoteRef, TargetEvent, UpdateOutcome, WriteStore, WriteTarget,
+};
