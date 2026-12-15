@@ -400,6 +400,12 @@ async fn run_source(pool: &PgPool, store: &PgStore, key: &[u8; KEY_LEN], due: Du
                 removed = changes.removed.len(),
                 "[external_calendar] synced"
             );
+            // A new event in the lawyer's calendar can land on a booking MoreInLaw already holds.
+            #[cfg(feature = "sync")]
+            if !changes.is_empty() {
+                crate::components::services::calendar_writeback::flag_conflicts(pool, lawyer_id)
+                    .await;
+            }
         }
         Ok(Err(e)) => {
             let code = error_code(&e);

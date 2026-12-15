@@ -80,6 +80,10 @@ pub enum NotifType {
     /// sign-in; sent to the lawyer and to the Host and paralegals.
     #[cfg(feature = "sync")]
     CalendarWritePaused,
+    /// A booking overlaps an event in the lawyer's own calendar; sent to the lawyer and to the
+    /// Host and paralegals. Nothing is moved.
+    #[cfg(feature = "sync")]
+    CalendarConflict,
 }
 
 impl NotifType {
@@ -111,6 +115,8 @@ impl NotifType {
             Self::CalendarEventRemoved => "calendar_event_removed",
             #[cfg(feature = "sync")]
             Self::CalendarWritePaused => "calendar_write_paused",
+            #[cfg(feature = "sync")]
+            Self::CalendarConflict => "calendar_conflict",
         }
     }
 
@@ -145,6 +151,8 @@ impl NotifType {
             Self::CalendarEventRemoved => "Booking removed from your calendar",
             #[cfg(feature = "sync")]
             Self::CalendarWritePaused => "Calendar sync paused",
+            #[cfg(feature = "sync")]
+            Self::CalendarConflict => "Booking overlaps a calendar event",
         }
     }
 }
@@ -216,6 +224,7 @@ mod tests {
         for (t, name) in [
             (NotifType::CalendarEventRemoved, "calendar_event_removed"),
             (NotifType::CalendarWritePaused, "calendar_write_paused"),
+            (NotifType::CalendarConflict, "calendar_conflict"),
         ] {
             assert_eq!(t.as_str(), name);
             assert!(name.len() <= 30);

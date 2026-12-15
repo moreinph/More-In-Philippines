@@ -567,6 +567,7 @@ async fn run_with<T: WriteTarget>(pool: &PgPool, host: &str, due: &Due, target: 
             // are not a clean run: the next claim retries them soon.
             let error = (report.failed > 0).then_some("http");
             mark_ok(pool, due.id, error).await;
+            flag_conflicts(pool, due.lawyer_id).await;
         }
         Ok(Err(e)) if e.is_credential_rejected() => pause(pool, due, "auth").await,
         Ok(Err(e)) => {
@@ -648,6 +649,70 @@ async fn record_error(pool: &PgPool, id: i64, code: &str) {
         .await
     {
         warn!(error = ?e, target_id = id, "[calendar_writeback] could not record the error");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Conflicts
+// ---------------------------------------------------------------------------------------------
+
+async fn has_target(pool: &PgPool, lawyer_id: i64) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM calendar_write_targets \
+                        WHERE lawyer_id::bigint = $1 AND state <> 'removing')",
+    )
+    .bind(lawyer_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false)
+}
+
+/// Flags every future booking of a two-way lawyer that overlaps an event in their own calendar
+/// (FR-40), once per booking. Nothing is moved or cancelled: which of the two gives way is the
+/// lawyer's call. The booking pages already refuse a time that is taken when it is booked, so
+/// this catches an event the firm added afterwards.
+pub async fn flag_conflicts(pool: &PgPool, lawyer_id: i32) {
+    if !has_target(pool, i64::from(lawyer_id)).await {
+        return;
+    }
+    let ids: Vec<i64> = match sqlx::query_scalar(
+        "SELECT s.id FROM lawyer_time_slots s \
+         WHERE s.lawyer_id = $1 AND s.status = 'booked' AND s.end_time > now() \
+           AND EXISTS (SELECT 1 FROM external_blocks b \
+                       JOIN calendar_sources cs ON cs.id = b.source_id \
+                       WHERE cs.lawyer_id = $1 AND cs.enabled \
+                         AND b.start_time < s.end_time AND s.start_time < b.end_time)",
+    )
+    .bind(i64::from(lawyer_id))
+    .fetch_all(pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(e) => {
+            warn!(error = ?e, lawyer_id, "[calendar_writeback] could not look for conflicts");
+            return;
+        }
+    };
+    for id in ids {
+        notify_lawyer(
+            pool,
+            lawyer_id,
+            NotifType::CalendarConflict,
+            id,
+            "A MoreInLaw booking overlaps an event in your connected calendar. Neither was \
+             changed. Decide which one to move.",
+            false,
+        )
+        .await;
+        notify_admins(
+            pool,
+            NotifType::CalendarConflict,
+            id,
+            "A lawyer's MoreInLaw booking overlaps an event in their connected calendar. \
+             Neither was changed.",
+            false,
+        )
+        .await;
     }
 }
 
@@ -1055,6 +1120,52 @@ mod db_tests {
                 .await
                 .unwrap();
         assert_eq!(left, 0);
+        cleanup(&pool, lawyer, target, &[booking]).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_conflict_is_flagged_once_per_booking() {
+        let pool = pool().await;
+        let lawyer = a_lawyer(&pool, 7).await;
+        let target = a_target(&pool, lawyer).await;
+        let booking = a_booking(&pool, lawyer, 7, 9).await;
+        let source: i64 = sqlx::query_scalar(
+            "INSERT INTO calendar_sources (lawyer_id, label, url_enc) VALUES ($1, 'x', $2) RETURNING id",
+        )
+        .bind(lawyer)
+        .bind(vec![0u8; 40])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO external_blocks (source_id, external_id, start_time, end_time) \
+             SELECT $1, 'overlap', start_time + interval '10 minutes', end_time + interval '10 minutes' \
+             FROM lawyer_time_slots WHERE id = $2",
+        )
+        .bind(source)
+        .bind(booking)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        flag_conflicts(&pool, lawyer).await;
+        flag_conflicts(&pool, lawyer).await;
+        assert_eq!(alerts(&pool, lawyer, NotifType::CalendarConflict).await, 1);
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM lawyer_time_slots WHERE id = $1")
+                .bind(booking)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "booked", "nothing is cancelled or moved");
+
+        sqlx::query("DELETE FROM calendar_sources WHERE id = $1")
+            .bind(source)
+            .execute(&pool)
+            .await
+            .unwrap();
         cleanup(&pool, lawyer, target, &[booking]).await;
     }
 }
