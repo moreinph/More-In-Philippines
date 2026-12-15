@@ -27,7 +27,7 @@ import { reminderWhen } from "../Client/notificationPresentation";
  * which they get for free from their own queries.
  */
 
-export type LawyerNotificationKind = "booking" | "pro_bono" | "referral" | "reschedule" | "cancellation" | "refund" | "reminder" | "payment" | "room";
+export type LawyerNotificationKind = "booking" | "pro_bono" | "referral" | "reschedule" | "cancellation" | "refund" | "reminder" | "payment" | "room" | "calendar";
 
 function reminderDetail(startTime: string | undefined): string {
   const start = startTime ? new Date(startTime) : null;
@@ -53,6 +53,9 @@ const RELEVANT_NOTIF_TYPES = new Set([
   "referral_declined",
   "payment_received",
   "room_knock",
+  "calendar_event_removed",
+  "calendar_write_paused",
+  "calendar_conflict",
 ]);
 
 export interface LawyerNotification {
@@ -176,7 +179,29 @@ export function useLawyerNotifications() {
         // refund_confirmed is referenced by the refund id; the other refund notices by the booking.
         const refundSlot = n.notif_type === "refund_confirmed" ? parsedBody.slot_id : n.reference_id;
         const [kind, title, detail, href]: [LawyerNotificationKind, string, string, string] =
-          n.notif_type === "booking_reminder" || n.notif_type === "booking_reminder_soon"
+          n.notif_type === "calendar_event_removed"
+            // The booking is untouched; its page is where it can be cancelled if that was meant.
+            ? [
+                "calendar",
+                "Booking removed from your calendar",
+                "A MoreInLaw booking was deleted from your connected calendar. The booking is still on. Cancel it in MoreInLaw if you meant to.",
+                bookingHref(n.reference_id),
+              ]
+            : n.notif_type === "calendar_conflict"
+            ? [
+                "calendar",
+                "Booking overlaps a calendar event",
+                "A MoreInLaw booking overlaps an event in your connected calendar. Neither was changed.",
+                bookingHref(n.reference_id),
+              ]
+            : n.notif_type === "calendar_write_paused"
+            ? [
+                "calendar",
+                "Calendar sync paused",
+                "Your connected calendar refused the saved sign-in, so new bookings are not being added to it. Connect it again to resume.",
+                "/admin/dashboard",
+              ]
+            : n.notif_type === "booking_reminder" || n.notif_type === "booking_reminder_soon"
             ? [
                 "reminder",
                 n.title,

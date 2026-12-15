@@ -260,6 +260,59 @@ describe('useLawyerNotifications', () => {
     ]);
   });
 
+  // A booking the firm deleted from the connected calendar is still booked: the bell says so
+  // and links the booking, never to a cancel that happened on its own.
+  it('tells the lawyer about a booking removed from their calendar, linking the booking', async () => {
+    respond([], [], [], [{
+      id: 70, notif_type: 'calendar_event_removed', title: 'Booking removed from your calendar',
+      body: 'A MoreInLaw booking was deleted from your connected calendar.',
+      reference_id: 15, created_at: '2026-12-15T07:00:00Z', read_at: null,
+    }]);
+
+    const { result } = renderHook(() => useLawyerNotifications());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.items).toEqual([
+      expect.objectContaining({
+        id: 'notification-70', kind: 'calendar', title: 'Booking removed from your calendar',
+        href: '/admin/bookings/15', sourceNotificationId: 70,
+      }),
+    ]);
+    expect(result.current.items[0].detail).toMatch(/still on/);
+  });
+
+  it('tells the lawyer about an overlap with their calendar, and that nothing was changed', async () => {
+    respond([], [], [], [{
+      id: 71, notif_type: 'calendar_conflict', title: 'Booking overlaps a calendar event',
+      body: 'overlap', reference_id: 16, created_at: '2026-12-15T07:01:00Z', read_at: null,
+    }]);
+
+    const { result } = renderHook(() => useLawyerNotifications());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.items).toEqual([
+      expect.objectContaining({ kind: 'calendar', href: '/admin/bookings/16' }),
+    ]);
+    expect(result.current.items[0].detail).toMatch(/Neither was changed/);
+  });
+
+  it('tells the lawyer when writing to their calendar paused, not that a refund is pending', async () => {
+    respond([], [], [], [{
+      id: 72, notif_type: 'calendar_write_paused', title: 'Calendar sync paused',
+      body: 'paused', reference_id: 3, created_at: '2026-12-15T07:02:00Z', read_at: null,
+    }]);
+
+    const { result } = renderHook(() => useLawyerNotifications());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.items).toEqual([
+      expect.objectContaining({
+        kind: 'calendar', title: 'Calendar sync paused', href: '/admin/dashboard',
+      }),
+    ]);
+    expect(result.current.items[0].detail).not.toMatch(/refund/i);
+  });
+
   describe('dismissing', () => {
     const unread = (id: number, notif_type = 'room_knock') => ({
       id, notif_type, title: 't', body: '{"client_name":"Ana"}',
