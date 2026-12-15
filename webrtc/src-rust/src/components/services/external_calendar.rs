@@ -425,6 +425,46 @@ async fn run_source(pool: &PgPool, store: &PgStore, key: &[u8; KEY_LEN], due: Du
     }
 }
 
+/// Reads every enabled source of one lawyer now, outside the schedule, so a booking about to be
+/// taken sees an event the firm added a minute ago (FR-39). The caller bounds the wait; sources
+/// that don't finish keep their last good blocks like any other failed run.
+#[cfg(feature = "sync")]
+pub async fn refresh_lawyer_sources(pool: &PgPool, lawyer_id: i32) {
+    let Ok(key) = load_key() else {
+        return;
+    };
+    let rows = match sqlx::query(
+        "SELECT id, lawyer_id, url_enc, fallback_tz, detail_level, kind \
+         FROM calendar_sources WHERE lawyer_id = $1 AND enabled",
+    )
+    .bind(lawyer_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = ?e, lawyer_id, "[external_calendar] could not list sources to refresh");
+            return;
+        }
+    };
+    let store = PgStore::new(pool.clone());
+    let mut runs = tokio::task::JoinSet::new();
+    for r in rows {
+        let due = Due {
+            id: r.get("id"),
+            lawyer_id: r.get("lawyer_id"),
+            url_enc: r.get("url_enc"),
+            fallback_tz: r.get("fallback_tz"),
+            detail_level: r.get("detail_level"),
+            kind: r.get("kind"),
+        };
+        let (pool, store) = (pool.clone(), store.clone());
+        runs.spawn(async move { run_source(&pool, &store, &key, due).await });
+    }
+    // Dropping the set when the caller's timeout fires aborts whatever is still running.
+    while runs.join_next().await.is_some() {}
+}
+
 /// Decrypts the link and builds the crate's config. The `Err` is a `last_error` code.
 fn config_for(key: &[u8; KEY_LEN], due: &Due) -> Result<SourceConfig, &'static str> {
     let link = open_link(key, &due.url_enc).map_err(|_| "config")?;

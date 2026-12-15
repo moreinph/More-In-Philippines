@@ -389,6 +389,15 @@ pub async fn reserve_slot(
         ));
     }
 
+    // Reads the lawyer's own calendar again before the time is taken (FR-39). Before the
+    // transaction: it waits on the network, and no lock may be held meanwhile.
+    #[cfg(feature = "sync")]
+    crate::components::services::calendar_writeback::refresh_before_booking(
+        pool.get_ref(),
+        slot.lawyer_id as i64,
+    )
+    .await;
+
     let mut tx = pool.begin().await.map_err(|e| {
         error!(error = ?e, "failed to begin reserve tx");
         ApiError::Db(e)
@@ -1099,6 +1108,15 @@ pub async fn add_booked_slot(
             ));
         }
     }
+
+    // Reads the lawyer's own calendar again before the time is taken (FR-39). Before the
+    // transaction: it waits on the network, and no lock may be held meanwhile.
+    #[cfg(feature = "sync")]
+    crate::components::services::calendar_writeback::refresh_before_booking(
+        pool.get_ref(),
+        slot.lawyer_id as i64,
+    )
+    .await;
 
     let mut tx = pool.begin().await.map_err(|e| {
         error!(error = ?e, "failed to begin booking tx");

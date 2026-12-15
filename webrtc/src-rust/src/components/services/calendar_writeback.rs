@@ -30,7 +30,9 @@ use tokio::sync::{broadcast::error::RecvError, Notify};
 use tracing::{error, info, warn};
 
 use crate::components::realtime::{EventHub, HubMessage};
-use crate::components::services::external_calendar::{open_link, seal_link};
+use crate::components::services::external_calendar::{
+    open_link, refresh_lawyer_sources, seal_link,
+};
 use crate::components::services::message_crypto::{load_key, CryptoError};
 use crate::components::services::notifications::NotifType;
 use crate::components::structs::roles::HOST_ROLE;
@@ -44,6 +46,9 @@ const DEFAULT_INTERVAL_SECS: u64 = 5 * 60;
 const BATCH: i64 = 20;
 /// A run that hasn't finished by then counts as unreachable.
 const RUN_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a booking waits for a fresh read of the lawyer's calendar (FR-39). Past it the
+/// booking goes ahead on the last good data.
+const FRESH_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn env_u64(key: &str, default: u64) -> u64 {
     std::env::var(key)
@@ -653,7 +658,7 @@ async fn record_error(pool: &PgPool, id: i64, code: &str) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Conflicts
+// Conflicts and the pre-booking refresh
 // ---------------------------------------------------------------------------------------------
 
 async fn has_target(pool: &PgPool, lawyer_id: i64) -> bool {
@@ -714,6 +719,20 @@ pub async fn flag_conflicts(pool: &PgPool, lawyer_id: i32) {
         )
         .await;
     }
+}
+
+/// Reads the lawyer's own calendar again right before a booking is taken (FR-39), so an event the
+/// firm added a minute ago is seen. Bounded by [`FRESH_TIMEOUT`]; past it, or on any failure, the
+/// booking goes ahead on the last good data. Call it before a transaction is opened: it waits on
+/// the network.
+pub async fn refresh_before_booking(pool: &PgPool, lawyer_id: i64) {
+    if !has_target(pool, lawyer_id).await {
+        return;
+    }
+    let Ok(lawyer_id) = i32::try_from(lawyer_id) else {
+        return;
+    };
+    let _ = tokio::time::timeout(FRESH_TIMEOUT, refresh_lawyer_sources(pool, lawyer_id)).await;
 }
 
 #[cfg(test)]
@@ -1167,5 +1186,20 @@ mod db_tests {
             .await
             .unwrap();
         cleanup(&pool, lawyer, target, &[booking]).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_lawyer_with_no_target_is_never_flagged() {
+        let pool = pool().await;
+        let lawyer = a_lawyer(&pool, 8).await;
+        sqlx::query("DELETE FROM calendar_write_targets WHERE lawyer_id = $1")
+            .bind(lawyer)
+            .execute(&pool)
+            .await
+            .unwrap();
+        flag_conflicts(&pool, lawyer).await;
+        refresh_before_booking(&pool, i64::from(lawyer)).await;
+        assert_eq!(alerts(&pool, lawyer, NotifType::CalendarConflict).await, 0);
     }
 }
