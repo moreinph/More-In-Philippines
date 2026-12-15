@@ -114,8 +114,11 @@ main() {
   registry=$(env_get AR_HOST) || die "$ENV_FILE has no AR_HOST; it says where the images come from"
   if [[ $web == 1 ]]; then
     if page_available; then
-      [[ -n "${1:-}" ]] || tag=$(newest_tag "$registry")
       current=$(cat "$MIL_ROOT/VERSION" 2>/dev/null || echo unknown)
+      if [[ -z "${1:-}" ]]; then
+        # Firm releases carry a -<firm> suffix and may sit on a private registry; latest always tracks them.
+        if [[ "$current" == *-* ]]; then tag="latest"; else tag=$(newest_tag "$registry"); fi
+      fi
       if [[ "${tag#v}" == "${current#v}" ]]; then
         say "already on $current"
         return 0
