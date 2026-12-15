@@ -368,6 +368,16 @@ jobs:
           cargo test --workspace --lib --bins
           cargo test --workspace --no-run
 
+      # Two-way calendar sync is a Cargo feature that is off in a normal build, so the plain tests
+      # above never compile it. Without this step its code could rot unseen until someone turns
+      # it on.
+      - name: Unit tests with the sync feature
+        env:
+          SQLX_OFFLINE: "true"
+        run: |
+          cargo test -p calendar-sync --features sync --lib
+          cargo test -p src-rust --features sync --bins
+
       - name: Native session and room DB tests
         env:
           SQLX_OFFLINE: "true"

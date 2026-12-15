@@ -5,16 +5,16 @@ Shows a law firm's existing calendar inside MoreInLaw. The firm keeps its calend
 busy block on every MoreInLaw instance the firm or lawyer is connected to. Clients booking on
 MoreInLaw web or the mobile app then can't pick a time the lawyer is already taken.
 
-It only **reads** the firm's calendar. **Two-way** sync is planned: a firm will be able to opt in, and
-MoreInLaw's own bookings would then be written into a calendar the firm has authorised. Even then it
-will never edit or delete an event the firm created.
+By default it only **reads** the firm's calendar. Built with the `sync` feature it can also do
+**two-way** sync: a firm opts in, and MoreInLaw's own bookings are written into a calendar the firm
+has authorised (CalDAV first). Even then it never edits or deletes an event the firm created.
 
 ## How it fits
 
 ```
                               read only
 Firm's calendar  ────────────────────────────►  MoreInLaw instance database ──► web + mobile
-(ICS, CSV or JSON link)         ◄─────────────  (two-way, planned: MoreInLaw's own bookings)
+(ICS, CSV or JSON link)         ◄─────────────  (two-way, `sync` feature: MoreInLaw's own bookings)
 ```
 
 - **Pull mode.** The backend in this workspace uses this crate as a library and runs `sync_source` for
@@ -26,8 +26,8 @@ built-in booking and calendar screens read only the database.
 
 ## What it guarantees
 
-- **Read-only today.** This version contains no code that writes to an outside calendar. Two-way
-  sync (planned) will be opt-in.
+- **Read-only unless built with `sync`.** A default build contains no code that writes to an
+  outside calendar. Two-way is opt-in per lawyer on top of that.
 - **One owner per event.** An event is only ever changed by the system that created it. MoreInLaw's
   own events carry an origin marker (`{booking-id}.{instance-host}@moreinlaw`), so they are never
   imported back as busy blocks.
@@ -47,7 +47,12 @@ built-in booking and calendar screens read only the database.
 |---|---|---|
 | `fetch` | yes | Fetching calendars over HTTP (respects `ETag` / `Last-Modified`) and the sync run |
 
-Planned: a `kernel` feature (mapping events to 50-minute slots) and a `sync` feature (two-way).
+| `sync` | no | Two-way: the `write` module, `CaldavTarget` and `reconcile`. Adds `quick-xml` for CalDAV answers |
+
+Not to be confused with the `sync` *module* below (`sync_source`, the read run), which is always
+there with `fetch`; the feature only adds the write side.
+
+Planned: a `kernel` feature (mapping events to 50-minute slots).
 
 ## Modules
 
@@ -64,17 +69,22 @@ Planned: a `kernel` feature (mapping events to 50-minute slots) and a `sync` fea
 | `store` | `Store`, the storage trait the caller implements, and `MemoryStore` for tests and dry runs |
 | `limits` | `Limits`: caps on feed size, event count and repeats |
 | `error` | `Error` and `Result` |
+| `write` | (`sync` feature) `WriteTarget` and `WriteStore`, the traits the caller and each target implement; `render` (busy-only by default); `MemoryTarget` and `MemoryWriteStore` for tests |
+| `write::reconcile` | (`sync` feature) `reconcile`: lists what this instance wrote, plans the difference against its bookings and applies it. Overwrites a firm-side edit, never re-creates a firm-side deletion (it returns an `Alert`), and never touches an event whose marker names another host |
+| `write::caldav` | (`sync` feature) `CaldavTarget`: writes `{uid}.ics` into one CalDAV collection, with `If-Match` / `If-None-Match`, the same address checks as a read source, and a refusal of any server address outside the collection |
 
 ## Status
 
 Early. Working: the ICS reader (Google Calendar, Outlook) with repeating events, the CSV and JSON
 readers, HTTP fetching with caching and size limits, diffing, the in-memory store, the sync run and
-the backend wiring (tables, worker). Not yet built: slot mapping and the two-way writers. Expect the API to change before 1.0.
+the backend wiring (tables, worker), and under `sync` the CalDAV writer with its reconcile. Not yet
+built: slot mapping, and the Google Calendar and Strapi writers. Expect the API to change before 1.0.
 
 ## Tests
 
 ```bash
 cargo test -p calendar-sync
+cargo test -p calendar-sync --features sync
 cargo test -p calendar-sync --all-features
 ```
 

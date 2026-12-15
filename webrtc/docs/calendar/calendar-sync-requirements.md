@@ -186,6 +186,13 @@ Not needed for visibility. If wanted, it needs a signing answer (NIP-46 remote s
 ### D4. First write targets for two-way
 Google Calendar API, CalDAV, Strapi. Which do the first firms need first?
 
+**Decided (December 2026): CalDAV first.** It needs no OAuth app (Google's consent screen and
+verification are weeks of lead time and a callback route on every instance host), and the
+iCalendar UID can be the origin marker itself, so an instance finds its own events again without a
+lookup table. It covers Fastmail, iCloud, Nextcloud, Zimbra and most hosted calendars, but **not
+Google Calendar**, whose CalDAV endpoint also needs OAuth. Google and Strapi follow as further
+`WriteTarget` implementations; nothing in the reconcile changes for them.
+
 ### D5. Phasing
 **Leaning:** v1 = one-way + redirects. v1.1 = busy feed. v2 = two-way. Two-way depends on the origin marker and external block storage from v1, so nothing in v1 needs redoing.
 
@@ -226,7 +233,7 @@ Google Calendar API, CalDAV, Strapi. Which do the first firms need first?
 
 - **Library:**
   - Read adapters (ICS, CSV, JSON), recurrence expansion, mapping to kernel types, diffing against the previous run.
-  - Write adapters (Google Calendar, CalDAV, Strapi) behind a `two-way` Cargo feature, so one-way builds contain no write code.
+  - Write adapters (CalDAV built; Google Calendar and Strapi later) behind a `sync` Cargo feature, so default builds contain no write code. The backend has its own `sync` feature that switches it on, off by default.
   - Origin-marker handling and the ownership rules (FR-17, FR-35, FR-36).
   - No database code; the caller supplies storage through a trait.
 - **Packaging:** the `calendar-sync` crate in MoreInLaw-Online's backend workspace, not published. No CLI: the backend worker replaces it, so push mode (FR-6) is dropped.
