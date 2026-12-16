@@ -135,3 +135,46 @@ test('ignores_unrelated_lines', () => {
     assert.equal(parseLine(line), null, line);
   }
 });
+
+test('parses_chat_line_with_clock_and_counts', () => {
+  const e = parseLine(F.CHAT_B_STUCK);
+  assert.equal(e.kind, 'chat');
+  assert.equal(e.room, '22');
+  assert.equal(e.peer, '9c1e77ab');
+  assert.equal(e.side, 'client');
+  assert.equal(e.role, 'client');
+  assert.equal(e.other, 'b0aa1111');
+  assert.equal(e.clockS, 1);
+  assert.equal(e.signer, 'ok');
+  assert.equal(e.relays, 'ok');
+  assert.equal(e.trigger, 'change');
+  assert.deepEqual(e.fields, { stage: 'awaiting-invite', verdict: 'awaiting-invite', forS: 63, err: 'mls-handshake-timeout', kp: 0, welcome: 0, stale: 'no', staleInvites: 2, ghosts: 0 });
+  assert.equal(e.text, F.CHAT_B_STUCK.slice(F.CHAT_B_STUCK.indexOf('[chat]')));
+  assert.equal(e.warn, true);
+});
+
+test('parses_chat_head_only_and_negative_clock', () => {
+  const e = parseLine(F.CHAT_A_HEAD_ONLY);
+  assert.equal(e.kind, 'chat');
+  assert.equal(e.other, null);
+  assert.equal(e.clockS, -243);
+  assert.equal(e.fields.stage, undefined);
+});
+
+test('chat_line_without_level_falls_back_to_the_server_warn_rule', () => {
+  const strip = (l) => l.slice(l.indexOf('[chat]'));
+  assert.equal(parseLine(strip(F.CHAT_B_WAITING)).warn, true, 'a stale invite warns');
+  assert.equal(parseLine(strip(F.CHAT_A_OPEN)).warn, false);
+  assert.equal(parseLine(strip(F.CHAT_A_HEAD_ONLY)).warn, true, 'a slow clock warns');
+  assert.equal(parseLine(strip(F.CHAT_B_STUCK)).warn, true);
+});
+
+test('chat_clock_dash_is_unknown', () => {
+  const e = parseLine(F.CHAT_A_OPEN.replace('clock=0s', 'clock=-'));
+  assert.equal(e.clockS, null);
+});
+
+test('reads_device_from_conn_head', () => {
+  assert.equal(parseLine(F.CONN_B_DEVICE).device, 'phone');
+  assert.equal(parseLine(F.CONN_B_CONNECTED).device, null);
+});

@@ -1,6 +1,7 @@
 import {
   createConnectionReporter,
   detectBrowserVersion,
+  detectDevice,
   type ConnSnapshot,
   type LinkReport,
 } from "../../components/Video/connectionReporter";
@@ -32,6 +33,13 @@ describe("connectionReporter", () => {
     expect(sent[0]).toMatchObject({ type: "conn-report", v: 1, trigger: "change", signaling: "open" });
     jest.advanceTimersByTime(30_000);
     expect(sent).toHaveLength(1);
+    r.stop();
+  });
+
+  it("names the device type next to the browser", () => {
+    const { sent, r } = setup({ signaling: "open", links: [link()] });
+    jest.advanceTimersByTime(6_000);
+    expect(sent[0].browser).toEqual({ ...detectBrowserVersion(), device: detectDevice() });
     r.stop();
   });
 
@@ -258,5 +266,38 @@ describe("detectBrowserVersion", () => {
 
   it.each(cases)("%s", (_label, ua, expected) => {
     expect(detectBrowserVersion(ua)).toEqual(expected);
+  });
+});
+
+describe("detectDevice", () => {
+  const cases: Array<[string, string, number, "phone" | "tablet" | "desktop"]> = [
+    ["Android phone",
+      "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Mobile Safari/537.36",
+      5, "phone"],
+    ["Android tablet (no Mobile token)",
+      "Mozilla/5.0 (Linux; Android 13; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      5, "tablet"],
+    ["iPhone",
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+      5, "phone"],
+    ["old iPad UA",
+      "Mozilla/5.0 (iPad; CPU OS 15_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6 Mobile/15E148 Safari/604.1",
+      5, "tablet"],
+    ["iPadOS posing as a Mac, told apart by touch",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+      5, "tablet"],
+    ["real Mac",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
+      0, "desktop"],
+    ["Windows touch laptop",
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Safari/537.36",
+      10, "desktop"],
+    ["Linux desktop",
+      "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+      0, "desktop"],
+  ];
+
+  it.each(cases)("%s", (_label, ua, touch, expected) => {
+    expect(detectDevice(ua, touch)).toBe(expected);
   });
 });

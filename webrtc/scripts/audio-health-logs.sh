@@ -26,7 +26,7 @@ set -euo pipefail
 die() { echo "audio-health-logs: $*" >&2; exit 2; }
 
 # Session-clock lines share the log with the reports, so the 26-minute warning lines up.
-PATTERN='\[audio-health\]|\[conn\]|approaching time limit|time limit reached|\[presence\] (session registered|session unregistered|registration rejected|join refused|reaped stale peer)'
+PATTERN='\[audio-health\]|\[conn\]|\[chat\]|approaching time limit|time limit reached|\[presence\] (session registered|session unregistered|registration rejected|join refused|reaped stale peer)'
 # The request line is the only one that carries a joiner's display name.
 RAW_PATTERN="$PATTERN|\\[presence\\] register session request"
 
@@ -219,7 +219,7 @@ case "$cmd" in
       exit 0
     fi
     # Room is filtered locally by format: the session-clock and presence lines spell it room_id.
-    filter="resource.type=\"gce_instance\" AND (jsonPayload.message:\"[audio-health]\" OR jsonPayload.message:\"[conn]\" OR jsonPayload.message:\"time limit\" OR jsonPayload.message:\"[presence]\")"
+    filter="resource.type=\"gce_instance\" AND (jsonPayload.message:\"[audio-health]\" OR jsonPayload.message:\"[conn]\" OR jsonPayload.message:\"[chat]\" OR jsonPayload.message:\"time limit\" OR jsonPayload.message:\"[presence]\")"
     out="$(gcloud logging read "$filter" --project="$PROJECT" --freshness="$SINCE" --order=asc \
       --format='value(jsonPayload.message)' 2>&1)" || die "gcloud logging read failed: $out"
     if [[ -z "$out" ]]; then

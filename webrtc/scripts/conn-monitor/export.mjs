@@ -33,6 +33,10 @@ function summarizeCall(call) {
     side: p.side ?? null,
     role: p.role ?? null,
     browser: p.browser ?? null,
+    device: p.device ?? null,
+    clockS: p.clockS ?? null,
+    signer: p.signer ?? null,
+    relays: p.relays ?? null,
     joinedAt: p.joinedAt ?? null,
     leftAt: p.leftAt ?? null,
   }));
@@ -49,6 +53,16 @@ function summarizeCall(call) {
     lossPct: l.lossPct ?? null,
     peakLossPct: l.peakLossPct ?? null,
   }));
+  const chat = (call.chat ?? []).map((c) => ({
+    from: c.from,
+    to: c.to,
+    at: c.at ?? null,
+    stage: c.stage ?? null,
+    verdict: c.verdict ?? null,
+    forS: c.forS ?? null,
+    err: c.err ?? null,
+    staleInvites: c.staleInvites ?? null,
+  }));
   const activity = (call.activity ?? []).map((a) => {
     const out = { at: a.at ?? null, kind: a.kind };
     if (a.peer) out.peer = a.peer;
@@ -61,8 +75,10 @@ function summarizeCall(call) {
     startedAt: call.startedAt ?? null,
     endedAt: call.endedAt ?? null,
     openWarnings: call.openWarnings ?? 0,
+    chatStuck: call.chatStuck ?? 0,
     participants,
     links,
+    chat,
     activity,
   };
 }
@@ -75,7 +91,8 @@ export function exportJson(room, filter, scope, lines, call = null) {
 
   for (const l of lines) {
     const fields = parseFields(l.text);
-    const peer = fields.peer ?? '';
+    // A person's [chat] and [conn] heartbeats interleave; each collapses only against its own kind.
+    const peer = `${String(l.text).startsWith('[chat]') ? 'chat' : 'conn'}:${fields.peer ?? ''}`;
     const other = fields.other ?? '';
     const level = l.warn ? 'WARN' : 'INFO';
     const entry = { at: l.at ?? null, level, text: l.text, fields };

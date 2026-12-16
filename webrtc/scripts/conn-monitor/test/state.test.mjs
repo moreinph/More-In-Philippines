@@ -129,3 +129,69 @@ test('snapshot_reports_input_state', () => {
   s.input = 'ended';
   assert.equal(snapshot(s).input, 'ended');
 });
+
+const chatOf = (c, from, to) => c.chat.find((x) => x.from === from && x.to === to);
+const acts = (c, kind) => c.activity.filter((a) => a.kind === kind);
+
+test('chat_keeps_latest_line_per_direction_and_person_clock', () => {
+  const c = call(feed(F.REGISTER_A, F.CHAT_A_HEAD_ONLY, F.CHAT_A_CONFIRMING, F.CHAT_B_WAITING, F.CHAT_B_STUCK));
+  assert.equal(c.chat.length, 2);
+  const ba = chatOf(c, '9c1e77ab', 'b0aa1111');
+  assert.equal(ba.stage, 'awaiting-invite');
+  assert.equal(ba.forS, 63);
+  assert.equal(ba.staleInvites, 2);
+  assert.equal(ba.at, '2026-11-25T03:08:10.000000Z');
+  assert.equal(chatOf(c, 'b0aa1111', '9c1e77ab').stage, 'confirming');
+  const a = person(c, 'b0aa1111');
+  assert.equal(a.clockS, -243);
+  assert.equal(a.signer, 'ok');
+  assert.equal(a.relays, 'ok');
+  assert.equal(a.side, 'lawyer');
+  assert.equal(person(c, '9c1e77ab').clockS, 1);
+});
+
+test('chat_lines_join_the_diagnostics_feed', () => {
+  const c = call(feed(F.CHAT_B_STUCK, F.CONN_B_CONNECTED));
+  assert.equal(c.lines.length, 2);
+  assert.ok(c.lines[0].text.startsWith('[chat] '));
+  assert.equal(c.lines[0].warn, true);
+});
+
+test('clock_off_and_back_are_activity_once_each', () => {
+  const c = call(feed(F.CHAT_A_HEAD_ONLY, F.CHAT_A_CONFIRMING, F.CHAT_A_OPEN));
+  assert.deepEqual(acts(c, 'clockoff').map((a) => [a.peer, a.s]), [['b0aa1111', -243]]);
+  assert.deepEqual(acts(c, 'clockok').map((a) => a.peer), ['b0aa1111']);
+});
+
+test('a_pair_is_stuck_once_then_open_once_both_sides_are_open', () => {
+  const c = call(feed(F.CHAT_A_CONFIRMING, F.CHAT_B_WAITING, F.CHAT_B_STUCK, F.CHAT_B_STUCK, F.CHAT_A_OPEN, F.CHAT_B_OPEN));
+  assert.deepEqual(acts(c, 'chat').map((a) => [a.state, a.peer, a.other]), [
+    ['stuck', '9c1e77ab', 'b0aa1111'],
+    ['open', '9c1e77ab', 'b0aa1111'],
+  ]);
+  assert.equal(acts(c, 'chat')[0].stage, 'awaiting-invite');
+});
+
+test('chat_stuck_counts_pairs_with_a_late_side_among_people_present', () => {
+  let c = call(feed(F.CHAT_A_CONFIRMING, F.CHAT_B_STUCK));
+  assert.equal(c.chatStuck, 1);
+  c = call(feed(F.CHAT_A_CONFIRMING, F.CHAT_B_WAITING));
+  assert.equal(c.chatStuck, 0);
+  c = call(feed(F.REGISTER_B, F.CHAT_A_CONFIRMING, F.CHAT_B_STUCK, F.LEAVE_B));
+  assert.equal(c.chatStuck, 0, 'someone who left is not stuck');
+});
+
+test('chat_goodbye_report_does_not_bring_a_leaver_back', () => {
+  const c = call(feed(F.REGISTER_B, F.CHAT_B_OPEN, F.LEAVE_B, F.CHAT_B_LEAVE));
+  assert.ok(person(c, '9c1e77ab').leftAt);
+});
+
+test('a_rejoin_announces_the_pair_again', () => {
+  const c = call(feed(F.REGISTER_B, F.CHAT_A_OPEN, F.CHAT_B_OPEN, F.LEAVE_B, F.REGISTER_B, F.CHAT_A_OPEN, F.CHAT_B_OPEN));
+  assert.equal(acts(c, 'chat').filter((a) => a.state === 'open').length, 2);
+});
+
+test('conn_device_is_kept_on_the_person', () => {
+  const c = call(feed(F.CONN_B_DEVICE, F.CONN_B_CONNECTED));
+  assert.equal(person(c, '9c1e77ab').device, 'phone', 'a report from an old build does not erase it');
+});

@@ -21,11 +21,18 @@ html,body{height:100%;margin:0}
 body{background:var(--ground);color:var(--ink);font:14px/1.4 var(--body);overflow:hidden}
 button,select{font:inherit;color:inherit}
 button:focus-visible,select:focus-visible,summary:focus-visible,tr:focus-visible{outline:2px solid var(--direct);outline-offset:2px}
-#stage{position:fixed;inset:0}
-#stage canvas{display:block;touch-action:none;cursor:grab}
-#stage canvas.dragging{cursor:grabbing}
-#stage canvas.hovering{cursor:pointer}
-#tags{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+.views{grid-column:1;grid-row:2;display:flex;gap:28px;min-height:0;pointer-events:auto}
+body.is2d .views{grid-row:2 / span 2}
+.vpane{position:relative;flex:1 1 0;min-width:0;min-height:0}
+/* The 3D ground is the page colour, so the maps sit on the page with no frame; only a faint rule splits them. */
+.vpane + .vpane::before{content:'';position:absolute;left:-14px;top:6%;bottom:6%;width:1px;background:linear-gradient(transparent,#c9c4bb 20%,#c9c4bb 80%,transparent)}
+.vlabel{position:absolute;left:4px;top:4px;z-index:3;margin:0;font:600 17px/22px var(--display);pointer-events:none}
+.vlabel small{display:block;font:400 12px/16px var(--body);color:var(--muted)}
+.stage{position:absolute;inset:0}
+.stage canvas{display:block;touch-action:none;cursor:grab}
+.stage canvas.dragging{cursor:grabbing}
+.stage canvas.hovering{cursor:pointer}
+.tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}
 .tag{position:absolute;left:0;top:0;white-space:nowrap;font:500 12px/16px var(--body);background:rgba(255,255,255,.94);border:1px solid var(--line);border-radius:999px;padding:3px 10px;box-shadow:0 2px 10px rgba(28,36,48,.08);will-change:transform;max-width:220px;overflow:hidden;text-overflow:ellipsis}
 .tag b{font-weight:600}
 .tag .role{color:var(--muted)}
@@ -79,7 +86,7 @@ button:focus-visible,select:focus-visible,summary:focus-visible,tr:focus-visible
 .hint{margin:0;font-size:12px;color:var(--muted);background:rgba(255,255,255,.85);padding:6px 12px;border-radius:999px}
 .view{display:flex;gap:6px}
 
-.empty-state{grid-column:1;grid-row:2;align-self:center;justify-self:center;padding:24px 28px;text-align:center;max-width:460px}
+.empty-state{z-index:1;grid-column:1;grid-row:2;align-self:center;justify-self:center;padding:24px 28px;text-align:center;max-width:460px}
 .empty-state h2{margin:0 0 6px;font:600 18px var(--display)}
 .empty-state p{margin:0;color:var(--muted);font-size:13px}
 .empty-state code{font:12px var(--mono);background:var(--soft);padding:2px 6px;border-radius:4px;display:inline-block;margin-top:8px}
@@ -140,9 +147,11 @@ button:focus-visible,select:focus-visible,summary:focus-visible,tr:focus-visible
 .lvl.w{color:var(--warn);background:#fdf3e1;border-color:#f0d49c}
 .dlist code{display:block;font:11px/16px var(--mono);background:var(--soft);border-radius:6px;padding:8px;margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
 
-.flat{grid-column:1;grid-row:2 / span 2;overflow:auto;min-height:0;padding:16px;display:flex;flex-direction:column;gap:18px}
-body.is2d #stage,body.is2d #tags,body.is2d .dock{visibility:hidden}
+.flat{position:absolute;inset:0;overflow:auto;padding:52px 4px 16px;display:flex;flex-direction:column;gap:18px}
+body.is2d .stage,body.is2d .tags,body.is2d .dock{visibility:hidden}
 body.is2d{background:var(--soft)}
+/* The lit 3D floor renders pure white; the page matches it so the two maps have no visible edge. */
+body:not(.is2d){background:#fff}
 .fsec{display:flex;flex-direction:column;gap:8px;min-width:0}
 .fsec h2{margin:0;font:600 15px/20px var(--display)}
 .verdict{display:flex;align-items:center;gap:12px;font:600 18px/24px var(--display);border-bottom:1px solid var(--line);padding:4px 0 14px}
@@ -176,11 +185,46 @@ body.is2d{background:var(--soft)}
 .ptable .r{text-align:right} .ptable .m{font-family:var(--mono);font-size:11px}
 .ptable tbody tr{cursor:pointer} .ptable tbody tr:hover td{background:var(--soft)}
 
+.showlbl{font-size:12px;color:var(--muted)}
+.pane > *{flex-shrink:0}
+.bdot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px;background:var(--c);box-shadow:inset 0 0 0 2px var(--r)}
+.sub.kit{color:var(--ink)}
+.blogo{width:15px;height:15px;border-radius:50%;margin-right:5px;vertical-align:-3px;box-shadow:0 0 0 1px rgba(28,36,48,.12)}
+.tag.two{border-radius:12px;text-align:center;max-width:none;padding:4px 10px}
+.tag.two .warns{margin-top:3px}
+.tag.two .clkin{margin:0 2px}
+.tag.faded{background:transparent;border:0;box-shadow:none;padding:0;font-size:11px;color:var(--muted);opacity:.75}
+.tag.home{overflow:visible}
+.tag.home .kit{display:block;margin-top:2px;color:var(--ink);font:600 11px/15px var(--body)}
+.tag.home.dim{opacity:.45}
+.kitk{display:inline-flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.sidehead{flex:none;display:flex;align-items:center;border-bottom:1px solid var(--line)}
+.sidehead .tabs{flex:1 1 auto;min-width:0;border-bottom:0}
+.sidebtn{flex:none;margin-right:6px;border:0;background:transparent;color:var(--muted)}
+.sidebtn:hover{background:var(--soft);color:var(--ink)}
+/* Collapsed, the details panel shrinks to its button and the two maps take the width. */
+body.sidecol .ui{grid-template-columns:minmax(0,1fr) 48px}
+body.sidecol .side .tabs,body.sidecol .side .pane{display:none!important}
+body.sidecol .sidehead{border-bottom:0}
+body.sidecol .sidebtn{margin:4px}
+.tag .clkin{display:inline-flex;align-items:center;gap:3px;margin-left:6px;padding:0 6px;border-radius:999px;background:#fdf3e1;border:1px solid #f0d49c;color:var(--warn);font-size:11px;font-weight:600}
+.pcard .clkw{font-size:12px;font-weight:600;color:var(--warn);background:#fdf3e1;border:1px solid #f0d49c;border-radius:8px;padding:4px 8px}
+.cst{display:inline-block;font:600 11px/16px var(--mono);padding:1px 7px;border:1.5px solid var(--line);border-radius:999px;color:var(--muted);background:var(--panel)}
+.cst.stuck{color:var(--bad);border-color:#ec9a9a}
+.lvl.c{color:#2456b8;background:#eef3fc;border-color:#c9d8f4}
+.chatbox{border:1px solid #f0d49c;background:#fdf8ee;border-radius:10px;padding:8px 10px;font-size:13px;line-height:18px}
+.chatbox.okc{border-color:var(--line);background:var(--soft)}
+.sw.chatdash{background:repeating-linear-gradient(90deg,var(--c) 0 3px,transparent 3px 6px)}
+.diagtools{flex-wrap:wrap}
+
 @media (max-width:820px){
+  body.sidecol .ui{grid-template-columns:minmax(0,1fr)}
+  body.sidecol .sidehead{justify-content:flex-end}
   .ui{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto auto}
   .side{grid-column:1;grid-row:3;max-height:38vh}
   .dock{grid-row:4}
-  .flat{grid-row:2}
+  .views{flex-direction:column}
+  .vpane + .vpane::before{left:6%;right:6%;top:-14px;bottom:auto;width:auto;height:1px;background:linear-gradient(90deg,transparent,#c9c4bb 20%,#c9c4bb 80%,transparent)}
   .empty-state{grid-row:2}
   .title h1{font-size:19px;line-height:24px}
 }
@@ -188,8 +232,6 @@ body.is2d{background:var(--soft)}
 </style>
 </head>
 <body>
-<div id="stage"></div>
-<div id="tags" aria-hidden="true"></div>
 
 <div class="ui">
   <header class="topbar">
@@ -201,6 +243,11 @@ body.is2d{background:var(--soft)}
       <label for="callPick">Call
         <select id="callPick" disabled><option>No calls yet</option></select>
       </label>
+      <span class="showlbl">Show</span>
+      <div class="seg" role="group" aria-label="Show">
+        <button type="button" data-show="video" aria-pressed="true">Video</button>
+        <button type="button" data-show="chat" aria-pressed="true">Chat</button>
+      </div>
       <div class="seg" role="group" aria-label="View">
         <button type="button" data-view="3d" aria-pressed="true">3D</button>
         <button type="button" data-view="2d" aria-pressed="false">2D</button>
@@ -215,27 +262,55 @@ body.is2d{background:var(--soft)}
     <code>scripts/audio-health-logs.sh live --raw | npm run conn-monitor</code>
   </section>
 
-  <main class="panel flat" id="flat" hidden aria-label="Call health">
-    <div class="verdict" id="fVerdict"></div>
-    <section class="fsec"><h2>People</h2><div class="pcards" id="fPeople"></div></section>
-    <section class="fsec"><h2>Connections</h2><ul class="conns" id="fConns"></ul></section>
-    <details class="tech">
-      <summary>Show technical details</summary>
-      <div class="tablewrap"><table class="ptable">
-        <thead><tr><th>Pair</th><th>Path</th><th>Verdict (each side)</th><th class="r">Delay</th><th class="r">Loss</th></tr></thead>
-        <tbody id="fRows"></tbody>
-      </table></div>
-      <p class="note">Delay and loss come from each person's sound report, sent about once a minute.</p>
-    </details>
-  </main>
+  <section class="views" id="views" hidden>
+    <div class="vpane" id="vpVideo">
+      <h2 class="vlabel">Video<small>Who can see and hear whom</small></h2>
+      <div class="stage" id="stageVideo"></div>
+      <div class="tags" id="tagsVideo" aria-hidden="true"></div>
+      <main class="flat" id="flat" hidden aria-label="Call health">
+        <div class="verdict" id="fVerdict"></div>
+        <section class="fsec"><h2>People</h2><div class="pcards" id="fPeople"></div></section>
+        <section class="fsec"><h2>Connections</h2><ul class="conns" id="fConns"></ul></section>
+        <details class="tech">
+          <summary>Show technical details</summary>
+          <div class="tablewrap"><table class="ptable">
+            <thead><tr><th>Pair</th><th>Path</th><th>Verdict (each side)</th><th class="r">Delay</th><th class="r">Loss</th></tr></thead>
+            <tbody id="fRows"></tbody>
+          </table></div>
+          <p class="note">Delay and loss come from each person's sound report, sent about once a minute.</p>
+        </details>
+      </main>
+    </div>
+    <div class="vpane" id="vpChat">
+      <h2 class="vlabel">Chat<small>Who can message whom</small></h2>
+      <div class="stage" id="stageChat"></div>
+      <div class="tags" id="tagsChat" aria-hidden="true"></div>
+      <main class="flat" id="flatChat" hidden aria-label="Chat health">
+        <div class="verdict" id="cVerdict"></div>
+        <section class="fsec"><h2>People</h2><div class="pcards" id="cPeople"></div></section>
+        <section class="fsec"><h2>Chats</h2><ul class="conns" id="cConns"></ul></section>
+        <details class="tech">
+          <summary>Show technical details</summary>
+          <div class="tablewrap"><table class="ptable">
+            <thead><tr><th>Pair</th><th>Stage (each side)</th><th>Stuck for</th><th>Error</th><th>Clock (each side)</th></tr></thead>
+            <tbody id="cRows"></tbody>
+          </table></div>
+          <p class="note">From each browser's <code>[chat]</code> report. Clock is how far that browser's clock is from the server's.</p>
+        </details>
+      </main>
+    </div>
+  </section>
 
   <aside class="panel side" id="side" aria-label="Details" hidden>
-    <div class="tabs" role="tablist">
-      <button type="button" role="tab" id="tab-activity" aria-controls="pane-activity" aria-selected="true">Activity</button>
-      <button type="button" role="tab" id="tab-diag" aria-controls="pane-diag" aria-selected="false">Diagnostics<span class="tcount" id="diagCount" hidden></span></button>
-      <button type="button" role="tab" id="tab-key" aria-controls="pane-key" aria-selected="false">Key</button>
-      <button type="button" role="tab" id="tab-person" aria-controls="pane-person" aria-selected="false" hidden>Person</button>
-      <button type="button" role="tab" id="tab-pair" aria-controls="pane-pair" aria-selected="false" hidden>Line</button>
+    <div class="sidehead">
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" id="tab-activity" aria-controls="pane-activity" aria-selected="true">Activity</button>
+        <button type="button" role="tab" id="tab-diag" aria-controls="pane-diag" aria-selected="false">Diagnostics<span class="tcount" id="diagCount" hidden></span></button>
+        <button type="button" role="tab" id="tab-key" aria-controls="pane-key" aria-selected="false">Key</button>
+        <button type="button" role="tab" id="tab-person" aria-controls="pane-person" aria-selected="false" hidden>Person</button>
+        <button type="button" role="tab" id="tab-pair" aria-controls="pane-pair" aria-selected="false" hidden>Line</button>
+      </div>
+      <button type="button" class="iconbtn sm sidebtn" id="sideBtn" aria-expanded="true" aria-label="Collapse details" title="Collapse details"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
     </div>
     <section class="pane" id="pane-activity" role="tabpanel" aria-labelledby="tab-activity">
       <ol id="feed" class="feedlist" aria-live="polite"></ol>
@@ -245,6 +320,11 @@ body.is2d{background:var(--soft)}
         <div class="seg sm" role="group" aria-label="Show lines">
           <button type="button" data-lvl="all" aria-pressed="true">All</button>
           <button type="button" data-lvl="warn" aria-pressed="false">Warnings</button>
+        </div>
+        <div class="seg sm" role="group" aria-label="Show kind">
+          <button type="button" data-src="all" aria-pressed="true">Both</button>
+          <button type="button" data-src="conn" aria-pressed="false">Video</button>
+          <button type="button" data-src="chat" aria-pressed="false">Chat</button>
         </div>
         <div class="exp">
           <button type="button" class="iconbtn sm" id="expBtn" aria-haspopup="true" aria-expanded="false" aria-controls="expMenu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Export</button>
@@ -257,9 +337,10 @@ body.is2d{background:var(--soft)}
       </div>
       <p class="dscope" id="diagScope">Everyone in the call</p>
       <ol id="diagList" class="dlist"></ol>
-      <p class="note">Each browser's <code>[conn]</code> lines as the server logged them. A line is sent when a link changes, every 5 minutes, and on leaving. Click one for the raw line.</p>
+      <p class="note">Each browser's <code>[conn]</code> and <code>[chat]</code> lines as the server logged them. A line is sent when something changes, every 5 minutes, and on leaving. Click one for the raw line.</p>
     </section>
     <section class="pane" id="pane-key" role="tabpanel" aria-labelledby="tab-key" hidden>
+      <h3 class="psub">Video</h3>
       <ul class="key">
         <li><span class="sw grad"></span>Line colours = the two people</li>
         <li><span class="sw" style="--c:#b4bcc6"></span>Faint: not the person or line you hover</li>
@@ -269,11 +350,25 @@ body.is2d{background:var(--soft)}
         <li><span class="sw dash" style="--c:#8a929c"></span>Still connecting</li>
         <li><span class="sw dash" style="--c:#d23a3a"></span>Failed</li>
       </ul>
+      <h3 class="psub">People</h3>
+      <ul class="key">
+        <li>Right of each person: a ball in their browser's own design; hover a person for its name and version</li>
+        <li><span class="kitk" id="keyBrowsers"></span></li>
+        <li>Left of each person: their device, a laptop for desktop or a phone or tablet in hand</li>
+      </ul>
+      <h3 class="psub">Chat</h3>
+      <ul class="key">
+        <li><svg class="shape" viewBox="0 0 28 14" aria-hidden="true"><rect x="2" y="1" width="14" height="9" rx="3" fill="#2f62c4"/><path d="M5 10l-2 3 5-3" fill="#2f62c4"/><circle cx="21" cy="7" r="1.2" fill="#2f62c4"/><circle cx="25" cy="7" r="1.2" fill="#2f62c4"/></svg>Bubbles travel both ways: they can message each other</li>
+        <li><svg class="shape" viewBox="0 0 28 14" aria-hidden="true"><rect x="2" y="1" width="10" height="7" rx="2" fill="#d23a3a"/><circle cx="17" cy="7" r="1.2" fill="#d23a3a"/><circle cx="21" cy="7" r="1.2" fill="#d23a3a"/><circle cx="25" cy="7" r="1.2" fill="#d23a3a"/></svg>Red dots, bubbles standing still: stuck; ✕ on the side with the problem</li>
+        <li><svg class="shape" viewBox="0 0 28 14" aria-hidden="true"><circle cx="5" cy="7" r="1.2" fill="#8a929c"/><circle cx="11" cy="7" r="1.2" fill="#8a929c"/><circle cx="17" cy="7" r="1.2" fill="#8a929c"/><circle cx="23" cy="7" r="1.2" fill="#8a929c"/></svg>Grey dots, no bubbles: still connecting</li>
+        <li class="keyopt">Bubbles show the chat line works or not; the monitor never sees real messages, which stay encrypted.</li>
+        <li><span class="cst stuck" style="font-size:10px">clock</span>On a name: that browser's clock, relays or signing</li>
+      </ul>
       <p class="note">Homes are a guess: people whose link is LAN share one; everyone else gets their own. Names come from the server log and stay on this computer.</p>
     </section>
     <section class="pane" id="pane-person" role="tabpanel" aria-labelledby="tab-person" hidden>
       <header class="phead">
-        <div><h2 id="dName"></h2><p id="dSub"></p></div>
+        <div><h2 id="dName"></h2><p id="dSub"></p><p class="sub kit" id="dKit" style="margin:4px 0 0;font-size:13px"></p></div>
         <button type="button" class="iconbtn" id="dClose" aria-label="Close person"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </header>
       <div class="tablewrap"><table>
@@ -281,12 +376,19 @@ body.is2d{background:var(--soft)}
         <tbody id="dRows"></tbody>
       </table></div>
       <p class="note">As this person's browser sees each link. <button type="button" class="linkbtn" id="dLog">See this person's diagnostics</button></p>
+      <h3 class="psub">Chat</h3>
+      <p class="chatbox" id="dWarn" hidden></p>
+      <div class="tablewrap"><table>
+        <thead><tr><th>With</th><th>Chat</th><th>Their stage here</th></tr></thead>
+        <tbody id="dChatRows"></tbody>
+      </table></div>
     </section>
     <section class="pane" id="pane-pair" role="tabpanel" aria-labelledby="tab-pair" hidden>
       <header class="phead">
         <div><h2 id="cName"></h2><p id="cKind"></p></div>
         <button type="button" class="iconbtn" id="cClose" aria-label="Close line"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </header>
+      <div id="cVideo">
       <p class="note" id="cHow"></p>
       <h3 class="psub">What each side reports</h3>
       <div class="tablewrap"><table class="sides">
@@ -294,6 +396,16 @@ body.is2d{background:var(--soft)}
         <tbody id="cConn"></tbody>
       </table></div>
       <p class="note">Each browser's latest <code>[conn]</code> line for the other, plus delay and loss from its sound report. No addresses: <code>cand</code> is counts only. <button type="button" class="linkbtn" id="cLog">See every line for this pair</button></p>
+      </div>
+      <div id="cChatSec" hidden>
+        <div class="chatbox" id="cChatHow"></div>
+        <h3 class="psub">What each side reports</h3>
+        <div class="tablewrap"><table class="sides">
+          <thead><tr><th scope="col">Field</th><th scope="col" id="cCA"></th><th scope="col" id="cCB"></th></tr></thead>
+          <tbody id="cChat"></tbody>
+        </table></div>
+        <p class="note">Each browser's latest <code>[chat]</code> line for the other. <button type="button" class="linkbtn" id="cChatLog">See every chat line for this pair</button></p>
+      </div>
     </section>
   </aside>
 
