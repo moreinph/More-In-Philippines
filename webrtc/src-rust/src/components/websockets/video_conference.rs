@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
 use super::audio_health::{self, AudioHealthTotals, LineCtx};
+use super::chat_report;
 use super::conn_report::{self, ConnReport};
 use crate::components::authentication::global_auth::decode_access_token;
 use crate::components::authentication::room_auth::{
@@ -785,6 +786,7 @@ pub struct WebSocketSession {
     joined_at: Option<Instant>,
     last_audio_health: Option<Instant>,
     last_conn_report: Option<Instant>,
+    last_chat_report: Option<Instant>,
     audio_totals: AudioHealthTotals,
 }
 
@@ -906,6 +908,36 @@ impl WebSocketSession {
             t_ms: self.since_join_ms(),
             report,
         });
+    }
+
+    /// Logs one participant's chat-line report. The clock offset is measured here, against the
+    /// server's clock, because a browser cannot tell that its own clock is wrong.
+    fn log_chat_report(&mut self, text: &str) {
+        if !audio_health::accept_report(&mut self.last_chat_report, Instant::now()) {
+            return;
+        }
+        let Some(report) = chat_report::parse_chat_report(text) else {
+            warn!(room_id = self.room_id, "[chat] rejected a malformed report");
+            return;
+        };
+        let server_now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let t_ms = self.since_join_ms();
+        let (peer, side) = self.audio_line_ctx();
+        let ctx = LineCtx {
+            room: &self.room_id,
+            side,
+            role: &self.role,
+            peer: &peer,
+        };
+        for line in chat_report::format_chat_lines(&report, &ctx, t_ms, server_now_ms) {
+            if line.warn {
+                warn!("{}", line.text);
+            } else {
+                info!("{}", line.text);
+            }
+        }
     }
 
     /// Room signals are only accepted from a socket whose `join` was accepted. Logs the refusal
@@ -2622,9 +2654,12 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for WebSocketSession 
                     .and_then(|v| v["type"].as_str().map(|s| s.to_string()))
                     .unwrap_or_default();
 
-                // audio-health and conn-report are logged as their own formatted lines; the raw
-                // payload would repeat every report, and conn-report's carries full peer ids.
-                if msg_type != "audio-health" && msg_type != "conn-report" {
+                // These reports are logged as their own formatted lines; the raw payload would
+                // repeat every report, and conn-report's and chat-report's carry full peer ids.
+                if !matches!(
+                    msg_type.as_str(),
+                    "audio-health" | "conn-report" | "chat-report"
+                ) {
                     info!(payload = %text, "[ws] received text message");
                 }
 
@@ -2638,6 +2673,7 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for WebSocketSession 
                 match msg_type.as_str() {
                     "audio-health" => self.log_audio_health(&text),
                     "conn-report" => self.log_conn_report(&text),
+                    "chat-report" => self.log_chat_report(&text),
                     "join" => {
                         if let Ok(join) = serde_json::from_str::<JoinMessage>(&text) {
                             if join.room != self.room_id {
@@ -3241,6 +3277,7 @@ pub async fn ws_index(
             joined_at: None,
             last_audio_health: None,
             last_conn_report: None,
+            last_chat_report: None,
             audio_totals: AudioHealthTotals::default(),
         },
         &req,

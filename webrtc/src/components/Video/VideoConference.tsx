@@ -99,7 +99,7 @@ import {
 import { useCallTypes } from "../States/GlobalTypes";
 import type { PeerConnections } from "../States/GlobalStates";
 import { useTokenState } from "../States/AuthStates";
-import { PEER_CONFIG, PRESENCE_WS_URL } from "../../config/api";
+import { PEER_CONFIG, PRESENCE_WS_URL, ROOM_CHAT_TRANSPORT } from "../../config/api";
 import { describeIceServers, getIceConfig, isTurnProvisioned, primeIceServers } from "../Utils/iceServers";
 import api from "../Utils/apiClient";
 import {
@@ -132,6 +132,8 @@ import { startDspCutMonitor } from "../Utils/dspCutMonitor";
 import { createAudioEventTracker, type AudioEventKind, type AudioEventData } from "./audioEventTracker";
 import { createAudioHealthReporter, type AudioHealthReporter } from "./audioHealthReporter";
 import { createConnectionReporter, type ConnSnapshot, type LinkReport } from "./connectionReporter";
+import { chatSnapshotFrom, createChatReporter } from "./chatReporter";
+import { convertToHex } from "../Utils/NostrUtilsGlobal";
 import { mediaFlowFromReport, videoPlaybackOf, type FlowBaseline, type MediaFlow } from "../Utils/mediaFlow";
 import VideoDiagPanel from "./VideoDiagPanel";
 import { useDiagPanelToggle } from "./videoDiagVisibility";
@@ -5006,6 +5008,30 @@ const buildDspChainSafe = async (
       return { signaling, turn, links };
     };
     const reporter = createConnectionReporter(send, snapshot);
+    return () => reporter.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-once; everything is read through refs
+  }, []);
+
+  // Chat report for the server log: how far each chat line got. Here rather than in Chat because
+  // this owns the socket and the roster; chat's own state is read from chatDiagnostics.
+  useEffect(() => {
+    if (ROOM_CHAT_TRANSPORT !== "mls") return;
+    const send = (json: string): boolean => {
+      const ws = socketRef.current;
+      if (!hasSentJoinRef.current || !ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(json);
+      return true;
+    };
+    const toHex = (npub: string): string => {
+      try {
+        return convertToHex(npub) ?? "";
+      } catch {
+        return "";
+      }
+    };
+    const reporter = createChatReporter(send, () =>
+      chatSnapshotFrom(useCallTypes.getState().participantNpubs, openPeerIdRef.current, toHex),
+    );
     return () => reporter.stop();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-once; everything is read through refs
   }, []);

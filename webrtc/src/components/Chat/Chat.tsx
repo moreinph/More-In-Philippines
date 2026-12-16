@@ -35,6 +35,7 @@ import { useChatOwnerGate } from "./useChatOwnerGate";
 import { ChatElsewhereNotice } from "./ChatElsewhereNotice";
 import { ChatSignerNotice } from "./ChatSignerNotice";
 import { useRoomChatSigner } from "./useRoomChatSigner";
+import { recordChatRoomState } from "../Utils/chatDiagnostics";
 import { SIGNER_REFUSED, chatUnavailableText } from "../Utils/chatSignerAccount";
 import RoomChatBubble from "./RoomChatBubble";
 import { formatRoomTime, roomMessageStatus } from "./roomChatDisplay";
@@ -393,6 +394,16 @@ const ChatSidebar = ({ userName, isActive, onUnreadChange, role, sessionEpoch }:
       setRelayHealthDegraded(false);
     }
   }, [lineStatuses, relayHealthDegraded]);
+
+  // The call's chat report reads this, so the monitor can tell a refused or missing signer
+  // from a line that is merely slow.
+  useEffect(() => {
+    if (ROOM_CHAT_TRANSPORT !== "mls") return;
+    recordChatRoomState({
+      signer: roomSigner.problem ? "missing" : roomSigner.paused ? "refused" : "ok",
+      relays: relayHealthDegraded ? "degraded" : "ok",
+    });
+  }, [roomSigner.problem, roomSigner.paused, relayHealthDegraded]);
 
   const isUnreachable = encryptionBadgeStatus === "unreachable";
   const isUnavailable = encryptionBadgeStatus === "unavailable";

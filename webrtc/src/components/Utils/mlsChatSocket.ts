@@ -53,6 +53,7 @@ import {
   recordChatGhostDropped,
   recordChatGroupChoice,
   recordChatStage,
+  recordChatStaleInvite,
   recordChatStrayMessage,
 } from "./chatDiagnostics";
 import {
@@ -1018,6 +1019,7 @@ export class MlsChatSocket {
     if (!this.resumeExisting && welcomeCreatedAt !== undefined) {
       const ageS = Math.round(Date.now() / 1000 - welcomeCreatedAt);
       if (ageS > STALE_ROOM_WELCOME_MAX_AGE_S) {
+        if (welcomeFrom && welcomeFrom === this.peerPubkeyHex) recordChatStaleInvite(welcomeFrom, ageS);
         log(
           `ignoring replayed welcome for ${mlsGroupId} (age ${ageS}s > ${STALE_ROOM_WELCOME_MAX_AGE_S}s): ` +
             "a room line's group is always created fresh, so this is a dead group from an earlier session",
