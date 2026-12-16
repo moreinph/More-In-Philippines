@@ -5891,3 +5891,93 @@ ALTER TABLE public.audit_logs ADD CONSTRAINT audit_logs_category_check CHECK (
     category IN ('auth','account_admin','ticket','sla','badge','session','attachment','other')
     OR category ~ '^x_[a-z0-9_]+$'
 );
+
+-- Mirror of db/migrations/147_calendar_sources.sql. A lawyer's existing calendar link (encrypted)
+-- and the busy blocks the calendar-sync worker reads from it.
+CREATE TABLE IF NOT EXISTS public.calendar_sources (
+    id              bigserial PRIMARY KEY,
+    lawyer_id       integer NOT NULL REFERENCES public.lawyer_profiles(user_id) ON DELETE CASCADE,
+    label           text NOT NULL DEFAULT 'Calendar',    -- shown to the lawyer on its blocks
+    kind            text NOT NULL DEFAULT 'ics',
+    url_enc         bytea NOT NULL,                      -- nonce || AES-256-GCM(link), CHAT_ENCRYPTION_KEY
+    fallback_tz     text NOT NULL DEFAULT 'UTC',         -- zone for source times that carry none
+    detail_level    text NOT NULL DEFAULT 'busy',        -- busy: times only; full: title and link too
+    enabled         boolean NOT NULL DEFAULT TRUE,
+    etag            text,                                -- for If-None-Match on the next fetch
+    last_modified   text,                                -- for If-Modified-Since
+    last_attempt_at timestamptz,                         -- last time the worker picked this up
+    last_ok_at      timestamptz,                         -- last fully successful run; drives "last synced"
+    last_full_at    timestamptz,                         -- last run that read the whole body (not a 304)
+    last_error      text,                                -- short code of the last failed run, never text from the source
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT calendar_sources_kind_check CHECK (kind IN ('ics', 'csv', 'json')),
+    CONSTRAINT calendar_sources_detail_check CHECK (detail_level IN ('busy', 'full')),
+    CONSTRAINT calendar_sources_label_check CHECK (char_length(label) BETWEEN 1 AND 60),
+    CONSTRAINT calendar_sources_error_check CHECK (
+        last_error IS NULL
+        OR last_error IN ('unreachable', 'http', 'invalid', 'too_large', 'unsafe_url', 'storage', 'config'))
+);
+
+CREATE INDEX IF NOT EXISTS ix_calendar_sources_lawyer
+    ON public.calendar_sources (lawyer_id);
+CREATE INDEX IF NOT EXISTS ix_calendar_sources_due
+    ON public.calendar_sources (last_attempt_at NULLS FIRST) WHERE enabled;
+
+CREATE TABLE IF NOT EXISTS public.external_blocks (
+    id          bigserial PRIMARY KEY,
+    source_id   bigint NOT NULL REFERENCES public.calendar_sources(id) ON DELETE CASCADE,
+    external_id text NOT NULL,                           -- the source's own id (ICS UID, plus the start for one repeat)
+    start_time  timestamptz NOT NULL,
+    end_time    timestamptz NOT NULL,                    -- exclusive
+    all_day     boolean NOT NULL DEFAULT FALSE,
+    tentative   boolean NOT NULL DEFAULT FALSE,
+    title       text,                                    -- only when the source's detail_level is 'full'
+    link        text,                                    -- only when the source's detail_level is 'full'
+    CONSTRAINT external_blocks_window_check CHECK (end_time > start_time),
+    CONSTRAINT external_blocks_source_external_key UNIQUE (source_id, external_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_external_blocks_window
+    ON public.external_blocks (source_id, end_time);
+
+-- Mirror of db/migrations/149_calendar_write_targets.sql. A lawyer's authorised calendar that
+-- MoreInLaw writes its own bookings into (credential encrypted), and the booking-to-event mapping.
+CREATE TABLE IF NOT EXISTS public.calendar_write_targets (
+    id              bigserial PRIMARY KEY,
+    lawyer_id       integer NOT NULL UNIQUE REFERENCES public.lawyer_profiles(user_id) ON DELETE CASCADE,
+    kind            text NOT NULL DEFAULT 'caldav',
+    credential_enc  bytea NOT NULL,                      -- nonce || AES-256-GCM({url, username, password}), CHAT_ENCRYPTION_KEY
+    target_host     text NOT NULL,                       -- the only part of the address shown back to the lawyer
+    state           text NOT NULL DEFAULT 'active',      -- paused: outbound stopped until the lawyer reconnects; removing: delete our events, then this row
+    paused_reason   text,                                -- why it is paused
+    wanted_at       timestamptz NOT NULL DEFAULT now(),  -- a booking changed; the worker runs this target soon
+    last_attempt_at timestamptz,                         -- last time the worker picked this up
+    last_ok_at      timestamptz,                         -- last run that finished without a target-wide error
+    last_error      text,                                -- short code of the last failed run, never text from the target
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT calendar_write_targets_kind_check CHECK (kind IN ('caldav')),
+    CONSTRAINT calendar_write_targets_state_check CHECK (state IN ('active', 'paused', 'removing')),
+    CONSTRAINT calendar_write_targets_paused_check CHECK (
+        (state = 'paused') = (paused_reason IS NOT NULL)
+        AND (paused_reason IS NULL OR paused_reason IN ('auth', 'config'))),
+    CONSTRAINT calendar_write_targets_error_check CHECK (
+        last_error IS NULL
+        OR last_error IN ('auth', 'unreachable', 'http', 'rate_limited', 'invalid', 'too_large', 'storage', 'config'))
+);
+
+CREATE INDEX IF NOT EXISTS ix_calendar_write_targets_due
+    ON public.calendar_write_targets (last_attempt_at NULLS FIRST) WHERE state <> 'paused';
+
+CREATE TABLE IF NOT EXISTS public.calendar_written_events (
+    target_id      bigint NOT NULL REFERENCES public.calendar_write_targets(id) ON DELETE CASCADE,
+    booking_id     bigint NOT NULL,                      -- no FK: the row must outlive a deleted booking so its event can still be removed
+    remote_href    text NOT NULL,                        -- where the event lives at the target
+    etag           text,                                 -- its version when last seen
+    start_time     timestamptz NOT NULL,                 -- what was last written
+    end_time       timestamptz NOT NULL,
+    title_hash     bigint NOT NULL,                      -- hashes, so no title or link is stored here
+    link_hash      bigint NOT NULL,
+    gone_at_target timestamptz,                          -- the firm deleted the event; not re-created, lawyer alerted once
+    updated_at     timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (target_id, booking_id)
+);

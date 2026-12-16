@@ -1,0 +1,31 @@
+[package]
+name = "calendar-sync"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "Reads a law firm's existing calendar into MoreInLaw as busy blocks."
+
+[features]
+default = ["fetch"]
+fetch = ["dep:reqwest", "dep:tokio"]
+# Writing MoreInLaw's bookings into a firm's calendar. Off unless asked for, so a one-way build
+# carries no code that can change anything outside MoreInLaw (G2).
+sync = ["fetch", "dep:quick-xml"]
+
+[dependencies]
+chrono = "0.4"
+chrono-tz = "0.10"
+icalendar = { version = "0.17", features = ["recurrence"] }
+thiserror = "2"
+csv = "1"
+serde_json = "1"
+
+# 0.12 to match the backend, so the workspace builds one reqwest, not two.
+reqwest = { version = "0.12", optional = true }
+tokio = { version = "1", features = ["macros", "rt", "net", "time"], optional = true }
+quick-xml = { version = "0.39", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "net", "time"] }
+wiremock = "0.6"

@@ -50,6 +50,13 @@ interface DeviceSettingsDialogProps {
   }) => void;
   /** Narrower, for opening on top of the join preview so that dialog still shows around it. */
   compact?: boolean;
+  /** Only in a call, where there is a connection to report; the join preview passes nothing. */
+  network?: {
+    label?: string;
+    color?: string;
+    diagVisible: boolean;
+    onToggleDiag: () => void;
+  };
 }
 
 /**
@@ -66,6 +73,7 @@ const DeviceSettingsDialog: React.FC<DeviceSettingsDialogProps> = ({
   initialSpeakerId,
   onClose,
   compact = false,
+  network,
 }) => {
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
   const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
@@ -931,6 +939,32 @@ const DeviceSettingsDialog: React.FC<DeviceSettingsDialogProps> = ({
             </Typography>
           )}
         </Box>
+
+        {/* The only way back once the panel's X has persisted a dismissal; without it the panel is
+            lost to anyone without DevTools. */}
+        {network && (
+          <Box>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.5, display: "block", mb: 1 }}
+            >
+              Network
+            </Typography>
+            {network.label && (
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.5 }}>
+                {network.color && (
+                  <Box sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: network.color, flexShrink: 0 }} />
+                )}
+                <Typography variant="body2" color="text.secondary">{network.label}</Typography>
+              </Box>
+            )}
+            <FormControlLabel
+              control={<Switch checked={network.diagVisible} onChange={network.onToggleDiag} />}
+              label="Show connection diagnostics"
+            />
+          </Box>
+        )}
       </DialogContent>
 
       <DialogActions sx={{ p: 2, pt: 0 }}>

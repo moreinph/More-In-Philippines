@@ -1,11 +1,17 @@
 [workspace]
-members = [".", "paywall"]
+members = [".", "paywall", "calendar-sync"]
 resolver = "2"
 
 [package]
 name = "src-rust"
 version = "0.1.0"
 edition = "2021"
+
+[features]
+# Two-way calendar sync: writes a lawyer's own bookings into a calendar they authorised
+# (services/calendar_writeback.rs, api/calendar_write_target.rs). Off by default so a plain build
+# contains no code that can change anything outside MoreInLaw; CI also tests with it on.
+sync = ["calendar-sync/sync"]
 
 [dependencies]
 
@@ -61,7 +67,10 @@ strsim = "0.11"
 urlencoding = "2.1"
 
 # The federation protocol every instance shares (the MoreInLaw-Kernel repo).
-moreinlaw-kernel = "0.6.0"
+moreinlaw-kernel = "0.7.0"
+# Reads a lawyer's connected calendar link into busy blocks (workspace member; no database code,
+# services/external_calendar.rs supplies the storage and the schedule).
+calendar-sync = { path = "calendar-sync" }
 nostr = "0.33.0"
 # Relay client for server-side badge publishing (Host-authored kind-10777 events).
 nostr-sdk = "0.33.0"

@@ -69,7 +69,13 @@ ENV VITE_PAYMENTS_ENABLED=$VITE_PAYMENTS_ENABLED
 ARG VITE_APP_VERSION=unknown
 ENV VITE_APP_VERSION=$VITE_APP_VERSION
 
-RUN npm run build
+# Cache Cargo crates, mls-wasm target artifacts, and wasm-pack's wasm-bindgen/wasm-opt downloads
+# across builds so small source changes do not re-download from crates.io/GitHub every time.
+RUN --mount=type=cache,target=/root/.cargo/registry \
+    --mount=type=cache,target=/root/.cargo/git \
+    --mount=type=cache,target=/root/.cache \
+    --mount=type=cache,target=/app/mls-wasm/target \
+    npm run build
 
 # ---------- Caddy with caddy-l4 ----------
 # Stock Caddy cannot hand a connection on 443 to anything but its own HTTPS. caddy-l4 lets it pass

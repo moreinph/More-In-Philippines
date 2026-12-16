@@ -70,6 +70,20 @@ pub enum NotifType {
     RoomKnock,
     /// A client sent a pro bono request; sent to the lawyer it was sent to, who had no other sign.
     ProBonoRequested,
+    /// A newer release is out; sent to each Host of a firm's own server.
+    ReleaseAvailable,
+    /// The firm deleted a booking's event from the calendar MoreInLaw writes to. The booking
+    /// stands; sent to the lawyer, who cancels it here if that was the intent.
+    #[cfg(feature = "sync")]
+    CalendarEventRemoved,
+    /// Writing to the lawyer's connected calendar stopped because it refused the saved
+    /// sign-in; sent to the lawyer and to the Host and paralegals.
+    #[cfg(feature = "sync")]
+    CalendarWritePaused,
+    /// A booking overlaps an event in the lawyer's own calendar; sent to the lawyer and to the
+    /// Host and paralegals. Nothing is moved.
+    #[cfg(feature = "sync")]
+    CalendarConflict,
 }
 
 impl NotifType {
@@ -96,6 +110,13 @@ impl NotifType {
             Self::ReferralDeclined => "referral_declined",
             Self::RoomKnock => "room_knock",
             Self::ProBonoRequested => "probono_requested",
+            Self::ReleaseAvailable => "release_available",
+            #[cfg(feature = "sync")]
+            Self::CalendarEventRemoved => "calendar_event_removed",
+            #[cfg(feature = "sync")]
+            Self::CalendarWritePaused => "calendar_write_paused",
+            #[cfg(feature = "sync")]
+            Self::CalendarConflict => "calendar_conflict",
         }
     }
 
@@ -125,6 +146,13 @@ impl NotifType {
             Self::ReferralDeclined => "Referral declined",
             Self::RoomKnock => "A client is waiting in your room",
             Self::ProBonoRequested => "New pro bono request",
+            Self::ReleaseAvailable => "A new MoreInLaw version is available",
+            #[cfg(feature = "sync")]
+            Self::CalendarEventRemoved => "Booking removed from your calendar",
+            #[cfg(feature = "sync")]
+            Self::CalendarWritePaused => "Calendar sync paused",
+            #[cfg(feature = "sync")]
+            Self::CalendarConflict => "Booking overlaps a calendar event",
         }
     }
 }
@@ -187,5 +215,24 @@ mod tests {
     #[test]
     fn a_pro_bono_request_is_probono_requested() {
         assert_eq!(NotifType::ProBonoRequested.as_str(), "probono_requested");
+    }
+
+    // Every type fits the column (varchar(30)) and is the string the frontend switches on.
+    #[cfg(feature = "sync")]
+    #[test]
+    fn calendar_alerts_have_their_wire_names() {
+        for (t, name) in [
+            (NotifType::CalendarEventRemoved, "calendar_event_removed"),
+            (NotifType::CalendarWritePaused, "calendar_write_paused"),
+            (NotifType::CalendarConflict, "calendar_conflict"),
+        ] {
+            assert_eq!(t.as_str(), name);
+            assert!(name.len() <= 30);
+        }
+    }
+
+    #[test]
+    fn a_release_notice_is_release_available() {
+        assert_eq!(NotifType::ReleaseAvailable.as_str(), "release_available");
     }
 }

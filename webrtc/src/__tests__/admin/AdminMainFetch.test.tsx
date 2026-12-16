@@ -79,6 +79,26 @@ describe('AdminMain dashboard fetches', () => {
     const asked = mockedMany.mock.calls.flatMap(([pubkeys]) => pubkeys as string[]);
     expect(asked).toEqual(['hex-npub1clientb']);
   });
+
+  // A lawyer created in bulk has no Nostr profile yet; the Host-given name beats the npub.
+  it('greets a lawyer without a profile by the name the Host entered', async () => {
+    const { fetchMetadata } = jest.requireMock('../../components/Utils/NostrUtilsGlobal');
+    (fetchMetadata as jest.Mock).mockResolvedValue(null);
+    const usual = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string, ...rest: unknown[]) => {
+      if (url === '/db_api/user') {
+        return Promise.resolve({ data: { user: { npub: 'npub1lawyer', role: 'lawyer', verified_name: 'Ana Existing Key' } } });
+      }
+      return usual(url, ...rest);
+    });
+    render(<MemoryRouter><AdminMain /></MemoryRouter>);
+
+    try {
+      expect((await screen.findAllByText(/, Ana Existing Key$/)).length).toBeGreaterThan(0);
+    } finally {
+      (fetchMetadata as jest.Mock).mockResolvedValue({ display_name: 'Lawyer Alice' });
+    }
+  });
 });
 
 describe('AdminMain live booking updates', () => {

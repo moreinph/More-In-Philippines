@@ -208,6 +208,9 @@ services:
       # Release label served by GET /api/version. Set per deploy by scripts/deploy-roll.sh
       # (from `git describe` in CD), never in .env.deploy, so it always matches the images.
       APP_VERSION: ${APP_VERSION:-unknown}
+      # Where the daily "new release" check lists the setup image's tags; the public registry on a
+      # firm's server. Unset or private (our own deploys) and the check stays off.
+      RELEASE_CHECK_REGISTRY: ${AR_HOST:-}
       # tracing-subscriber colours its output by default; in Cloud Logging the escape codes end
       # up inside every message and break text search.
       NO_COLOR: "1"

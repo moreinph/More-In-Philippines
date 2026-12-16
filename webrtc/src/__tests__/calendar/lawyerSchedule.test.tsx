@@ -166,6 +166,65 @@ describe("Schedule tab: week planner", () => {
     expect(await screen.findByText("Cancel Unavailable Slot")).toBeInTheDocument();
   });
 
+  // Synced from the lawyer's connected calendar: that calendar owns it, so nothing here may
+  // move or delete it, and its negative id names no row the edit endpoints could change.
+  it("shows a time from a connected calendar with its title, and offers no Edit or Delete", async () => {
+    const synced = {
+      id: -7, client_id: null, start_time: at(0, 16), end_time: at(0, 17), status: "unavailable",
+      reason: null, event_type: "external", title: "Office calendar", description: null,
+    };
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === "/db_api/lawyer_unavailable_slots") return Promise.resolve({ data: [...SLOTS, synced] });
+      if (url === "/db_api/lawyer_bookings") return Promise.resolve({ data: BOOKINGS });
+      return Promise.resolve({ data: [] });
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Office calendar, Unavailable/ }));
+
+    const panel = selectedPanel();
+    expect(within(panel).getByText(/From your connected calendar/)).toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(panel).queryByText(/Drag it/)).toBeNull();
+    expect(mockedApi.patch).not.toHaveBeenCalled();
+  });
+
+  it("opens a window to connect a calendar, and redraws the schedule once one is added", async () => {
+    let calendars: unknown[] = [];
+    const created = {
+      id: 5, label: "Calendar", host: "cal.example.com", timezone: "Asia/Manila", detail: "busy",
+      enabled: true, last_attempt_at: null, last_ok_at: null, last_error: null, created_at: at(0, 8),
+    };
+    mockedApi.get.mockImplementation((url: string) => {
+      if (url === "/db_api/lawyer_unavailable_slots") return Promise.resolve({ data: SLOTS });
+      if (url === "/db_api/lawyer_bookings") return Promise.resolve({ data: BOOKINGS });
+      if (url === "/api/calendar_sources") return Promise.resolve({ data: calendars });
+      return Promise.resolve({ data: [] });
+    });
+    mockedApi.post.mockImplementation((url: string) => {
+      if (url === "/api/calendar_sources") {
+        calendars = [created];
+        return Promise.resolve({ data: created });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Add calendar" }));
+
+    const dialog = await screen.findByRole("dialog", { name: /Connected calendars/ });
+    expect(await within(dialog).findByText(/No calendars connected yet/)).toBeInTheDocument();
+    const slotLoads = () =>
+      mockedApi.get.mock.calls.filter(([u]) => u === "/db_api/lawyer_unavailable_slots").length;
+    const before = slotLoads();
+
+    fireEvent.change(within(dialog).getByLabelText(/Calendar link/), { target: { value: "https://cal.example.com/a.ics" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect calendar" }));
+
+    await waitFor(() => expect(slotLoads()).toBe(before + 1));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Connected calendars/ })).toBeNull());
+  });
+
   it("counts the week's bookings and blocked hours in the tiles", async () => {
     renderPage();
     await screen.findByRole("button", { name: /Ramon Bautista, Booked/ });

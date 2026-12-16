@@ -4,6 +4,10 @@
 # with a throwaway certificate, answers the page's port tests, then runs install.sh --answers and
 # shows its progress; before the app starts it frees ports 80 and 443 and steps aside. Python's
 # standard library only, so there is nothing to install on the server.
+#
+# --mode update is the same page for update.sh --web: HTTPS on this server's loopback only (the
+# Host reaches it through an SSH tunnel, so nothing new is exposed and no firewall changes), no
+# port tests, and it runs update.sh instead of install.sh. It never stops a running update.
 
 import argparse
 import hmac
@@ -11,6 +15,7 @@ import http.cookies
 import http.server
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -178,10 +183,12 @@ class PageHandler(Handler):
             return
         s = self.mil
         if path == "/api/info":
-            host = self.host()
+            host, on_server = self.host(), self.client_address[0] in s.own_ips
             return self.send(200, {
-                "summary": s.summary, "version": s.version, "publicIp": host if IPV4.match(host) else s.ip,
-                "udp": s.udp_ports, "httpPort": s.http_port})
+                "summary": s.summary, "version": s.version,
+                "publicIp": host if IPV4.match(host) and not on_server else s.ip,
+                "udp": s.udp_ports, "httpPort": s.http_port, "onServer": on_server,
+                **({"mode": "update", "current": s.current, "target": s.target} if s.mode == "update" else {})})
         if path == "/api/ports":
             return self.send(200, {"udp": dict(s.hits), "tcp80": self.client_address[0] in s.seen_80})
         if path == "/api/events":
@@ -209,11 +216,20 @@ class PageHandler(Handler):
         if self.path == "/api/ports/test":
             s.hits = {label: False for label in s.udp_ports}
             return self.send(200, {})
+        if self.path == "/api/run" and s.mode == "update":
+            return self.send(200, {}) if s.run(None) else self.error(409, "The update is already running.")
         if self.path == "/api/run":
             problem = answers_problem(data.get("answers"))
             if problem:
                 return self.error(400, problem)
-            if not (all(s.hits.values()) and data.get("tcp3478") is True and self.client_address[0] in s.seen_80):
+            # A browser on this machine reaches it without passing the firewall, so its tests would
+            # pass with every port closed; there the person ticks each port instead.
+            if self.client_address[0] in s.own_ips:
+                ticks = data.get("ticks") or {}
+                ports_ok = all(ticks.get(k) is True for k in ("tcp80", "udp3478", "udprange", "tcp3478"))
+            else:
+                ports_ok = all(s.hits.values()) and data.get("tcp3478") is True and self.client_address[0] in s.seen_80
+            if not ports_ok:
                 return self.error(400, "Every port must be open first.")
             if not s.run(data["answers"]):
                 return self.error(409, "The checks are already running.")
@@ -252,11 +268,19 @@ class PageHandler(Handler):
 
 class Setup:
     def __init__(self, install, workdir, summary="", version="", ip="", code=None, http_port=80,
-                 https_port=443, udp_ports=None, bind="", idle=3600):
+                 https_port=443, udp_ports=None, bind="", idle=3600, own_ips=None, mode="install",
+                 script=None, current="", target="latest", linger=30):
         self.install, self.workdir = install, workdir
+        self.mode, self.script, self.current, self.target, self.linger = mode, script, current, target, linger
+        self.exit_read = None
+        self.own_ips = set(own_ips or ())
         self.summary, self.version, self.ip = summary, version, ip
         self.code = code or new_code()
-        self.http_port, self.https_port, self.bind, self.idle = http_port, https_port, bind, idle
+        self.http_port, self.https_port, self.idle = http_port, https_port, idle
+        # Not configurable in update mode: a loopback-only page is what makes it safe to leave the firewall alone.
+        self.bind = "127.0.0.1" if mode == "update" else bind
+        if mode == "update":
+            udp_ports = {}
         self.udp_ports = dict(udp_ports) if udp_ports is not None else {label: int(label) for label in UDP_LABELS}
         self.lock = threading.Lock()
         self.token = None
@@ -280,19 +304,23 @@ class Setup:
     def start(self):
         cert, key = os.path.join(self.workdir, "cert.pem"), os.path.join(self.workdir, "key.pem")
         names = sorted({a for a in (self.ip, "127.0.0.1") if a and IPV4.match(a)})
+        alt = [f"IP:{a}" for a in names] + (["DNS:localhost"] if self.mode == "update" else [])
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
-                        "-subj", "/CN=MoreInLaw setup", "-addext", "subjectAltName=" + ",".join(f"IP:{a}" for a in names),
+                        "-subj", "/CN=MoreInLaw setup", "-addext", "subjectAltName=" + ",".join(alt),
                         "-keyout", key, "-out", cert], check=True, capture_output=True)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
         os.remove(key)
-        http_server = Server((self.bind, self.http_port), RedirectHandler, self)
         https_server = Server((self.bind, self.https_port), PageHandler, self)
         # The handshake then happens in the request's own thread, so one stalled browser cannot
         # hold up the rest.
         https_server.socket = context.wrap_socket(https_server.socket, server_side=True, do_handshake_on_connect=False)
-        self.servers = [http_server, https_server]
-        self.http_port, self.https_port = http_server.server_address[1], https_server.server_address[1]
+        self.servers = [https_server]
+        self.https_port = https_server.server_address[1]
+        if self.mode != "update":
+            http_server = Server((self.bind, self.http_port), RedirectHandler, self)
+            self.servers.insert(0, http_server)
+            self.http_port = http_server.server_address[1]
         for label, port in self.udp_ports.items():
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.bind((self.bind, port))
@@ -338,7 +366,9 @@ class Setup:
 
     def watch_idle(self):
         while not self.done.wait(min(1.0, self.idle / 4)):
-            if not self.handing_over and time.monotonic() - self.last > self.idle:
+            if self.exit_read is not None and time.monotonic() - self.exit_read > self.linger:
+                self.stop("The update page closed. You can close the browser tab.")
+            elif not self.handing_over and time.monotonic() - self.last > self.idle:
                 self.stop("The setup page closed after an hour without the browser. Start it again with --web; "
                           "saved settings are kept.")
 
@@ -346,18 +376,26 @@ class Setup:
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 return False
-            path = os.path.join(self.workdir, "answers.env")
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                for key in FIELDS:
-                    f.write(f"{key}={answers.get(key, '')}\n")
-                f.write("PORTS_CONFIRMED=yes\n")
+            path = None
+            if self.mode == "update":
+                command = ["bash", self.script] + ([] if self.target == "latest" else [self.target])
+                # Its own session: Ctrl+C in the terminal closes the page but must not interrupt a roll
+                # half way through the containers.
+                popen = dict(stdin=subprocess.DEVNULL, start_new_session=True)
+            else:
+                path = os.path.join(self.workdir, "answers.env")
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    for key in FIELDS:
+                        f.write(f"{key}={answers.get(key, '')}\n")
+                    f.write("PORTS_CONFIRMED=yes\n")
+                command = ["bash", self.install, "--answers", path]
+                popen = dict(stdin=subprocess.PIPE)
             read_end, write_end = os.pipe()
-            self.events, self.exit = [], None
+            self.events, self.exit, self.exit_read = [], None, None
             self.run_id += 1
             env = dict(os.environ, MIL_WEB="1", MIL_EVENT_FD=str(write_end))
-            self.proc = subprocess.Popen(["bash", self.install, "--answers", path], stdin=subprocess.PIPE,
-                                         pass_fds=(write_end,), env=env)
+            self.proc = subprocess.Popen(command, pass_fds=(write_end,), env=env, **popen)
             os.close(write_end)
             reader = threading.Thread(target=self.read_events, args=(read_end,), daemon=True)
             reader.start()
@@ -377,7 +415,7 @@ class Setup:
         reader.join(2)
         try:
             os.remove(path)
-        except OSError:
+        except (OSError, TypeError):
             pass
         with self.lock:
             self.exit = code
@@ -386,6 +424,9 @@ class Setup:
 
     def events_since(self, since):
         with self.lock:
+            # A failed update stays open: the Host may press Try again.
+            if self.mode == "update" and self.exit == 0 and self.exit_read is None:
+                self.exit_read = time.monotonic()
             return {"run": self.run_id, "events": self.events[since:], "next": len(self.events),
                     "running": self.proc is not None and self.exit is None, "exit": self.exit}
 
@@ -419,25 +460,85 @@ class Setup:
         print(f"\n  {reason}", flush=True)
         self.close_listeners()
         proc = self.proc
-        if proc and proc.poll() is None and not self.handed_over:
+        if proc and proc.poll() is None and not self.handed_over and self.mode != "update":
             proc.terminate()
         self.done.set()
 
     def wait(self):
         while not self.done.wait(0.5):
             pass
-        if self.handed_over and self.proc:
+        if (self.handed_over or self.mode == "update") and self.proc:
             return self.proc.wait()
         return 1
+
+
+def terminal_link(url, on):
+    """url as a hyperlink most terminals open with a click (OSC 8), or plain where that would show as junk."""
+    return f"\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\" if on else url
+
+
+def loginctl(kind, name, prop):
+    r = subprocess.run(["loginctl", "show-" + kind, name, "--property", prop, "--value"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def open_on_desktop(url):
+    """Opens url in the browser of the person who ran sudo, when they are logged in at this machine's
+    own screen. Over SSH there is no browser here to open, so it returns False and the link is all."""
+    user = os.environ.get("SUDO_USER")
+    if not user or not shutil.which("loginctl"):
+        return False
+    session = loginctl("user", user, "Display")
+    if not session or loginctl("session", session, "Remote") != "no":
+        return False
+    kind = loginctl("session", session, "Type")
+    if kind not in ("x11", "wayland"):
+        return False
+    try:
+        runtime = f"/run/user/{pwd.getpwnam(user).pw_uid}"
+        env = [f"XDG_RUNTIME_DIR={runtime}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus",
+               f"DISPLAY={loginctl('session', session, 'Display') or ':0'}"]
+        # shortcut: assumes the first Wayland socket; a second Wayland login on one machine would miss it.
+        if kind == "wayland":
+            env.append("WAYLAND_DISPLAY=wayland-0")
+        # Never as root: a browser running as root could change anything on the server.
+        subprocess.Popen(["runuser", "-u", user, "--", "env", *env, "xdg-open", url],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except (KeyError, OSError):
+        return False
+    return True
+
+
+def print_update_link(setup):
+    port = setup.https_port
+    print(f"""
+  On your own computer, open a terminal and run (the part before @ is the login you use for this
+  server, the part after it is its address):
+
+    ssh -L {port}:localhost:{port} <you>@<server>
+
+  Leave that window open, then open this link in your own computer's browser:
+
+    {terminal_link(f"https://localhost:{port}/#code={setup.code}", sys.stdout.isatty() and not os.environ.get("NO_COLOR"))}
+
+  Your browser will warn that the connection is not private. That is expected for this one-time
+  page: choose Advanced, then Proceed (in Safari: Show Details, then visit this website).
+
+  Keep this window open. Ctrl+C closes the page; an update that has started keeps running.
+""", flush=True)
 
 
 def print_link(setup, internal_ip):
     host = setup.ip or "<your server's public IP>"
     port = "" if setup.http_port == 80 else f":{setup.http_port}"
+    url = f"http://{host}{port}/#code={setup.code}"
+    if open_on_desktop(f"http://127.0.0.1{port}/#code={setup.code}"):
+        print("\n  Opening the setup page in this computer's browser. To use another computer, open:")
+    else:
+        print("\n  Open this link in a browser on your own computer (click it, or Ctrl+click):")
     print(f"""
-  Open this link in a browser on your own computer:
-
-    http://{host}{port}/#code={setup.code}
+    {terminal_link(url, sys.stdout.isatty() and not os.environ.get("NO_COLOR"))}
 """)
     if not setup.ip:
         print(f"  The public IP could not be detected: it is in your server provider's console (this server's own\n"
@@ -457,20 +558,32 @@ def main(argv=None):
     parser.add_argument("--version", default="")
     parser.add_argument("--ip", default="")
     parser.add_argument("--internal-ip", default="")
+    parser.add_argument("--mode", choices=("install", "update"), default="install")
+    parser.add_argument("--script", default="")
+    parser.add_argument("--current", default="")
+    parser.add_argument("--target", default="latest")
     args = parser.parse_args(argv)
     env = os.environ
     udp = env.get("MIL_WEB_UDP_PORTS")
     workdir = tempfile.mkdtemp(prefix="moreinlaw-setup-")
-    setup = Setup(install=os.path.join(HERE, "..", "install.sh"), workdir=workdir, summary=args.summary,
-                  version=args.version, ip=args.ip,
-                  http_port=int(env.get("MIL_WEB_HTTP_PORT", 80)), https_port=int(env.get("MIL_WEB_HTTPS_PORT", 443)),
+    update = args.mode == "update"
+    setup = Setup(install=None if update else os.path.join(HERE, "..", "install.sh"), workdir=workdir,
+                  summary=args.summary, version=args.version or args.current, ip=args.ip,
+                  http_port=int(env.get("MIL_WEB_HTTP_PORT", 80)),
+                  https_port=int(env.get("MIL_WEB_HTTPS_PORT", 8443 if update else 443)),
                   udp_ports=dict(zip(UDP_LABELS, map(int, udp.split(",")))) if udp else None,
-                  bind=env.get("MIL_WEB_BIND", ""))
+                  bind=env.get("MIL_WEB_BIND", ""), own_ips={"127.0.0.1", "::1", args.ip, args.internal_ip} - {""},
+                  mode=args.mode, script=args.script, current=args.current, target=args.target)
     try:
         setup.start()
     except (OSError, subprocess.CalledProcessError) as e:
         setup.close_listeners()
         shutil.rmtree(workdir, ignore_errors=True)
+        if update:
+            print(f"✖ the update page could not start: {e}\n\n STOPPED  Nothing was changed on this server.\n"
+                  f"  Fix:   set MIL_WEB_HTTPS_PORT to a free port (8443 is the default), or run update.sh without --web\n"
+                  f"  Then:  sudo {env.get('MIL_ROOT', '/opt/moreinlaw')}/scripts/standard-setup/update.sh --web", flush=True)
+            return 1
         print(f"✖ the setup page could not start: {e}\n\n STOPPED  Nothing was changed on this server.\n"
               f"  Fix:   stop whatever holds ports 80, 443, 3478, 49152 or 50175, or run the installer without --web\n"
               f"  Then:  sudo {os.path.realpath(setup.install)} --web", flush=True)
@@ -478,7 +591,10 @@ def main(argv=None):
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: threading.Thread(target=setup.stop, daemon=True,
                                                        args=("The setup page was closed. Nothing more was changed.",)).start())
-    print_link(setup, args.internal_ip)
+    if update:
+        print_update_link(setup)
+    else:
+        print_link(setup, args.internal_ip)
     try:
         return setup.wait()
     finally:
