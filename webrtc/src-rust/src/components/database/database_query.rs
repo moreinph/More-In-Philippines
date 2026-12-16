@@ -2241,6 +2241,31 @@ pub async fn create_admin_calendar_event(
     Ok(HttpResponse::Ok().json(serde_json::json!({ "id": result.id })))
 }
 
+/// GET /db_api/admin/schedule/external?from=&to= — the caller's own connected-calendar blocks
+/// overlapping the dates on screen, for the "My Calendar" view. Always the caller's own: a Host
+/// does not see a paralegal's outside calendar. Read-only, and never part of a booking check.
+pub async fn get_my_external_blocks(
+    req: HttpRequest,
+    pool: web::Data<sqlx::PgPool>,
+    query: web::Query<CalendarWindowQuery>,
+) -> Result<HttpResponse, ApiError> {
+    let claims = claims_from_req(&req).map_err(|e| ApiError::Unauthorized(e.to_string()))?;
+    let (from, to) = calendar_window(query.from.as_ref(), query.to.as_ref())?;
+    let mut blocks = external_slots(
+        pool.get_ref(),
+        i64::from(claims.user_id),
+        Audience::Owner,
+        Some(from),
+    )
+    .await
+    .map_err(|e| {
+        error!(error = ?e, "database query failed while fetching external calendar blocks");
+        ApiError::Db(e)
+    })?;
+    blocks.retain(|b| b.start_time < to);
+    Ok(HttpResponse::Ok().json(blocks))
+}
+
 /// GET /db_api/admin/schedule/events?scope=own|all&from=&to= — the Admin Calendar's read
 /// endpoint, limited to events overlapping the dates on screen (see `calendar_window`), and
 /// role-branched:

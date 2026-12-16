@@ -238,8 +238,9 @@ for the next free number, not `ls db/migrations/`. As of this write-up its comme
 | `147` | dev5 | `147_calendar_sources.sql` — new `calendar_sources` (a lawyer's connected calendar link, encrypted, with fetch bookkeeping and the last error code) and `external_blocks` (the busy windows read from it, shown on the lawyer's calendar and refused by the booking pages). Additive only. |
 | `148` | dev5 | `148_calendar_source_formats.sql` — `calendar_sources_kind_check` widened from `'ics'` to `'ics','csv','json'`: a connected calendar can be a CSV or JSON link (contract in `docs/calendar/calendar-feed-formats.md`). Additive only. |
 | `149` | dev5 | `149_calendar_write_targets.sql` — new `calendar_write_targets` (a lawyer's authorised calendar that MoreInLaw writes its bookings into: encrypted credential, `state` active/paused/removing, `wanted_at`, run bookkeeping) and `calendar_written_events` (booking → event written, no FK on `booking_id`). Additive only. |
+| `150` | dev5 | `150_calendar_source_owner.sql` — `calendar_sources.lawyer_id` now references `users(id)` instead of `lawyer_profiles(user_id)` (column name kept): a Host or paralegal can connect a calendar and see it in their Calendar tab. Idempotent, no data change. |
 
-Next free number: **150**.
+Next free number: **151**.
 
 **Check the branches, not just this line.** The "next free number" above is only as fresh as
 the last person to edit it, and `067`–`070` sat unrecorded here while they existed on

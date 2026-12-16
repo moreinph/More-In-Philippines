@@ -20,6 +20,7 @@ use crate::components::errors::ApiError;
 use crate::components::services::external_calendar::{link_host, open_link, seal_link};
 use crate::components::services::message_crypto::load_key;
 use crate::components::structs::auth::Claims;
+use crate::components::structs::roles::is_host_role;
 
 /// Calendars one lawyer may connect. Bounds the work the worker does for one person.
 const MAX_SOURCES_PER_LAWYER: i64 = 5;
@@ -140,7 +141,7 @@ fn clean_link(raw: &str) -> Result<String, ApiError> {
     Ok(link.to_string())
 }
 
-async fn require_lawyer(pool: &PgPool, user_id: i32) -> Result<(), ApiError> {
+async fn require_calendar_owner(pool: &PgPool, user_id: i32) -> Result<(), ApiError> {
     let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
         .bind(user_id)
         .fetch_optional(pool)
@@ -149,13 +150,19 @@ async fn require_lawyer(pool: &PgPool, user_id: i32) -> Result<(), ApiError> {
             error!(error = ?e, "DB error reading role for calendar sources");
             ApiError::Db(e)
         })?;
-    if role.as_deref() == Some("lawyer") {
+    if role.as_deref().is_some_and(may_connect_calendar) {
         Ok(())
     } else {
         Err(ApiError::Forbidden(
-            "Only lawyers can connect a calendar".into(),
+            "Your account can't connect a calendar".into(),
         ))
     }
+}
+
+/// Who may connect a calendar: a lawyer (blocks their bookings), and the Host and paralegals
+/// (shown in their own Calendar tab only). A client has nothing to connect.
+fn may_connect_calendar(role: &str) -> bool {
+    matches!(role, "lawyer" | "paralegal") || is_host_role(role)
 }
 
 fn view(row: &sqlx::postgres::PgRow, host: Option<String>) -> SourceView {
@@ -182,7 +189,7 @@ pub async fn list_sources(
     claims: Claims,
     pool: web::Data<PgPool>,
 ) -> Result<HttpResponse, ApiError> {
-    require_lawyer(pool.get_ref(), claims.user_id).await?;
+    require_calendar_owner(pool.get_ref(), claims.user_id).await?;
     let rows = sqlx::query(&format!(
         "SELECT {COLUMNS} FROM calendar_sources WHERE lawyer_id = $1 ORDER BY id"
     ))
@@ -215,7 +222,7 @@ pub async fn create_source(
     pool: web::Data<PgPool>,
     body: web::Json<CreateSource>,
 ) -> Result<HttpResponse, ApiError> {
-    require_lawyer(pool.get_ref(), claims.user_id).await?;
+    require_calendar_owner(pool.get_ref(), claims.user_id).await?;
 
     let link = clean_link(&body.url)?;
     let label = clean_label(body.label.as_deref())?;
@@ -249,9 +256,9 @@ pub async fn create_source(
     .fetch_optional(pool.get_ref())
     .await
     .map_err(|e| match &e {
-        // A lawyer with no profile row yet can't own a source.
+        // The owner's account no longer exists.
         sqlx::Error::Database(db) if db.code().as_deref() == Some("23503") => {
-            ApiError::BadRequest("Set up your lawyer profile before connecting a calendar".into())
+            ApiError::BadRequest("Your account was not found; sign in again".into())
         }
         _ => {
             error!(error = ?e, "DB error creating a calendar source");
@@ -274,7 +281,7 @@ pub async fn delete_source(
     pool: web::Data<PgPool>,
     path: web::Path<i64>,
 ) -> Result<HttpResponse, ApiError> {
-    require_lawyer(pool.get_ref(), claims.user_id).await?;
+    require_calendar_owner(pool.get_ref(), claims.user_id).await?;
     let removed = sqlx::query("DELETE FROM calendar_sources WHERE id = $1 AND lawyer_id = $2")
         .bind(path.into_inner())
         .bind(claims.user_id)
@@ -294,6 +301,16 @@ pub async fn delete_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lawyers_the_host_and_paralegals_may_connect_a_calendar() {
+        for role in ["lawyer", "host", "paralegal"] {
+            assert!(may_connect_calendar(role), "{role}");
+        }
+        for role in ["client", "tech", "guest", "super_admin", ""] {
+            assert!(!may_connect_calendar(role), "{role}");
+        }
+    }
 
     #[test]
     fn clean_format_accepts_ics_csv_json_and_defaults_to_ics() {
@@ -599,5 +616,57 @@ mod db_tests {
             delete_source(claims(client, "client"), data, web::Path::from(1)).await,
             Err(ApiError::Forbidden(_))
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn a_host_and_a_paralegal_can_connect_a_calendar_and_see_only_their_own() {
+        key_in_env();
+        let pool = pool().await;
+        let host: i32 = sqlx::query_scalar("SELECT id FROM users WHERE role = 'host' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let paralegal: i32 =
+            sqlx::query_scalar("SELECT id FROM users WHERE role = 'paralegal' LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        wipe(&pool, &[host, paralegal]).await;
+        let data = web::Data::new(pool.clone());
+
+        let made = create_source(claims(host, "host"), data.clone(), body(GOOD, "host cal")).await;
+        assert!(made.is_ok(), "a Host can connect a calendar");
+        let made = create_source(
+            claims(paralegal, "paralegal"),
+            data.clone(),
+            body(GOOD, "para cal"),
+        )
+        .await;
+        assert!(made.is_ok(), "a paralegal can connect a calendar");
+
+        let mine: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM calendar_sources WHERE lawyer_id = $1 AND label = 'host cal'",
+        )
+        .bind(host)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(mine, 1);
+        let blocks = crate::components::services::external_calendar::external_slots(
+            &pool,
+            i64::from(paralegal),
+            crate::components::services::external_calendar::Audience::Owner,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            blocks
+                .iter()
+                .all(|b| i64::from(b.lawyer_id) == i64::from(paralegal)),
+            "blocks are read per owner"
+        );
+        wipe(&pool, &[host, paralegal]).await;
     }
 }

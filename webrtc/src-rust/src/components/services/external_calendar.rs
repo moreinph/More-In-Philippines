@@ -323,13 +323,16 @@ pub fn start_external_calendar_worker(pool: PgPool) {
 }
 
 /// Stamps and returns the sources whose last attempt is older than `interval_secs` (or that
-/// never ran). A second replica running the same query skips the rows this one has locked.
+/// never ran), unless its owner is no longer a lawyer, host or paralegal: a source outlives
+/// a role change, but syncing it stops. A second replica running the same query skips the rows this one has locked.
 async fn claim_due(pool: &PgPool, interval_secs: u64) -> Result<Vec<Due>, sqlx::Error> {
     let rows = sqlx::query(
         "UPDATE calendar_sources s SET last_attempt_at = now() \
          WHERE s.id IN ( \
              SELECT id FROM calendar_sources \
              WHERE enabled \
+               AND EXISTS (SELECT 1 FROM users u WHERE u.id = lawyer_id \
+                           AND u.role IN ('lawyer', 'host', 'paralegal')) \
                AND (last_attempt_at IS NULL \
                     OR last_attempt_at < now() - make_interval(secs => $1::double precision)) \
              ORDER BY last_attempt_at NULLS FIRST \
@@ -1007,6 +1010,43 @@ mod db_tests {
 
         cleanup(&pool, due).await;
         cleanup(&pool, off).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs DATABASE_URL"]
+    async fn host_and_paralegal_sources_sync_but_a_demoted_owners_do_not() {
+        let pool = pool().await;
+        let host: i32 = sqlx::query_scalar("SELECT id FROM users WHERE role = 'host' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let paralegal: i32 =
+            sqlx::query_scalar("SELECT id FROM users WHERE role = 'paralegal' LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let client: i32 = sqlx::query_scalar("SELECT id FROM users WHERE role = 'client' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let h = a_source(&pool, host, "owner-host", "busy").await;
+        let p = a_source(&pool, paralegal, "owner-paralegal", "busy").await;
+        let c = a_source(&pool, client, "owner-client", "busy").await;
+
+        let claimed = claim_due(&pool, 300).await.unwrap();
+        assert!(claimed.iter().any(|d| d.id == h), "a Host's source syncs");
+        assert!(
+            claimed.iter().any(|d| d.id == p),
+            "a paralegal's source syncs"
+        );
+        assert!(
+            !claimed.iter().any(|d| d.id == c),
+            "an owner who is not a lawyer, host or paralegal is never fetched"
+        );
+
+        for id in [h, p, c] {
+            cleanup(&pool, id).await;
+        }
     }
 
     #[tokio::test]
