@@ -13,11 +13,6 @@ Your `.env` file is already configured with:
 | Variable | Current Value | Purpose |
 |----------|---------------|---------|
 | `DATABASE_URL` | `postgres://auto_admin:...@<machine-ip>:5432/auto_db` | PostgreSQL connection |
-| `BTCPAY_URL` | `http://<machine-ip>` | BTCPay Server address |
-| `BTCPAY_API_KEY` | `<ask team>` | BTCPay authentication |
-| `BTCPAY_STORE_ID` | `<ask team>` | BTCPay store identifier |
-| `PLATFORM_WALLET` | `regtest@<machine-ip>` | Platform's payment address |
-| `PLATFORM_FEE_PERCENTAGE` | `10` | Fee charged on transactions (10%) |
 
 ---
 
@@ -183,28 +178,6 @@ DATABASE_URL=postgres://auto_admin:PASSWORD@<machine-ip>:5432/auto_db
 
 - **Format:** `postgres://username:password@host:port/database`
 - **Connection test:** `psql -h <machine-ip> -U auto_admin -d auto_db`
-
-### BTCPay Configuration
-
-```env
-BTCPAY_URL=http://<machine-ip>
-BTCPAY_API_KEY=<ask team>
-BTCPAY_STORE_ID=<ask team>
-```
-
-- **BTCPAY_URL:** Base URL of your BTCPay Server instance
-- **BTCPAY_API_KEY:** API key generated in BTCPay admin panel
-- **BTCPAY_STORE_ID:** Store ID from BTCPay (visible in settings)
-
-### Platform Configuration
-
-```env
-PLATFORM_WALLET=regtest@<machine-ip>
-PLATFORM_FEE_PERCENTAGE=10
-```
-
-- **PLATFORM_WALLET:** Where payments are forwarded (LNURL format)
-- **PLATFORM_FEE_PERCENTAGE:** Platform's cut (10% = 0.1)
 
 ### Server Configuration
 

@@ -73,6 +73,7 @@ export default function LightningPaymentModal({
     const data = await res.json();
     if (data.paid === true && !paidRef.current) { paidRef.current = true; stopPoll(); onPaid(invoiceId); }
     else if (data.expired === true) { stopPoll(); onError("This Lightning invoice expired. Please start again."); }
+    else if (data.code === "LEGACY_INVOICE_UNSUPPORTED") { stopPoll(); onError(data.error); }
   }, [onPaid, onError]);
 
   useEffect(() => {

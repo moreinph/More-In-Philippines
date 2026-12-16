@@ -24,7 +24,7 @@ The direction we are building toward, in priority order:
 
 **We are removing the platform surcharge entirely. The client pays the lawyer's consultation fee and nothing else.**
 
-- **What the old design charged:** a **10% platform fee** (`PLATFORM_FEE_PERCENTAGE=10`) — a surcharge *added on top* of the lawyer's rate for Lightning, and *deducted from* the received amount for on-chain (see the now-superseded [PAYMENT_FUND_FLOW.md](PAYMENT_FUND_FLOW.md)).
+- **What the old design charged:** a **10% platform fee** (`PLATFORM_FEE_PERCENTAGE=10`) — a surcharge *added on top* of the lawyer's rate for Lightning, and *deducted from* the received amount for on-chain (see the now-superseded [PAYMENT_FUND_FLOW.md](../historical_docs/PAYMENT_FUND_FLOW.md)).
 - **What we do now / going forward:** **no surcharge.** The fee is already hardcoded to **`0`** in the live code:
   - Lightning: [`invoice.rs:60`](../../src-rust/paywall/src/handlers/invoice.rs#L60) → `platform_fee_sats = 0`
   - On-chain: [`btcpay_onchain.rs:125`](../../src-rust/paywall/src/handlers/btcpay_onchain.rs#L125) → `platform_fee_sats = 0`
@@ -110,13 +110,13 @@ So the Super Admin's BTCPay Server does **not** disappear when lawyers get their
 
 The sub-sections below compare the two tiers as the migration trade-off (today's reliance on the platform tier vs. the target reliance on the lawyer tier).
 
-### What we host today — one global platform store (custodial)
+### What we hosted until December 2026 — one global platform store (custodial)
 
-The live system uses **a single, global, platform-owned BTCPay store** for every lawyer:
+The old system used **a single, global, platform-owned BTCPay store** for every lawyer:
 
-- One set of credentials — `BTCPAY_URL` / `BTCPAY_API_KEY` / `BTCPAY_STORE_ID` (env, required) — builds one client for all lawyers ([`config.rs`](../../src-rust/paywall/src/config.rs)).
+- One set of credentials — `BTCPAY_URL` / `BTCPAY_API_KEY` / `BTCPAY_STORE_ID` (env, required) — built one client for all lawyers. **Removed in December 2026**, with the forwarders and `PLATFORM_FEE_PERCENTAGE`: the platform now holds no store.
 - What's per-lawyer is only the *payout destination*: `users.lightning_contact`, `users.onchain_address`, `users.consultation_fee_sats` (Step 1).
-- Money lands in **our** store first, then a background task forwards the lawyer's share to their wallet ([`forwarder.rs`](../../src-rust/paywall/src/services/forwarder.rs), up to 5 retries). That forwarding hop is the custody window.
+- Money lands in **our** store first, then a background task forwarded the lawyer's share to their wallet (`forwarder.rs`, up to 5 retries, since deleted). That forwarding hop is the custody window.
 - The surcharge is already **`0`** ([`invoice.rs:60`](../../src-rust/paywall/src/handlers/invoice.rs#L60), [`btcpay_onchain.rs:125`](../../src-rust/paywall/src/handlers/btcpay_onchain.rs#L125)) — so the client is charged exactly the lawyer's fee, but the funds still transit our node.
 
 **Pros:** most robust and battle-tested; strong, self-owned confirmation (we poll our own store); works even for a lawyer with no wallet (we mint the invoice); one consistent checkout domain and branding; the redirect-to-checkout UX already exists (on-chain, Step 3).
@@ -247,11 +247,7 @@ The zap **request** (kind 9734) is NIP-04 encrypted (`private_zap_request`, [`ni
 
 Two things happen; note the booking is driven by the **client's browser**, not a backend post-payment hook.
 
-**(a) Backend forwards funds to the lawyer — custodial-fallback invoices only.** Two background tasks in [`paywall/main.rs`](../../src-rust/paywall/src/main.rs) run every 60s ([`forwarder.rs`](../../src-rust/paywall/src/services/forwarder.rs)):
-- **Lightning:** `forward_lightning_to_lawyer` ([btcpay.rs](../../src-rust/paywall/src/services/btcpay.rs), now built on the shared `lnurl_request_invoice` helper) fetches a fresh BOLT11 from the lawyer's wallet and pays it out. **This now runs only for custodial-fallback invoices** — `select_forwardable_lightning_invoices` filters on `verify_url IS NULL`, and direct invoices are created with `forwarded_to_lawyer = TRUE`, so the forwarder never touches them.
-- **On-chain:** `forward_onchain_to_lawyer` sends the lawyer's share to their `onchain_address` (up to 5 retries, then manual review) — unchanged.
-
-> For **direct Lightning invoices** the forwarding subsystem is already bypassed — the money is the lawyer's the moment it settles (goals #1 and #4 achieved for that path). The forwarder remains only to service the custodial fallback (wallets without LUD-21) and on-chain.
+**(a) Nothing to forward.** The custodial fallback and its two forwarders were removed in December 2026: every payment settles straight to the lawyer's own wallet or store, and an old custodial invoice is refused (`410 LEGACY_INVOICE_UNSUPPORTED`).
 
 **(b) Frontend books the slot + notifies the lawyer.** Once it observes `paid: true`, [`PaymentReturnView.tsx:27-50`](../../src/components/Client/Calendar/PaymentReturnView.tsx#L27-L50):
 - `POST /db_api/add_booked_slot` → inserts/promotes a `lawyer_time_slots` row to `status='booked'` (`database_query.rs`). ✅ **Idempotent in live code** — see [Known gaps #3](#known-gaps--action-items) for the mechanism.
@@ -266,7 +262,7 @@ Two things happen; note the booking is driven by the **client's browser**, not a
 
 ## Known gaps / action items
 
-1. **Delete the surcharge properly.** Fee is already `0` in code — finish the job: remove `PLATFORM_FEE_PERCENTAGE` and the "attorney's share" math. The Lightning forwarding path still serves non-LUD-21 wallets, so it can't be deleted yet; the on-chain forwarder (`onchain_payment_forwarder`), however, may now be dead code — see item 2. Purge surcharge language from the docs.
+1. **Delete the surcharge properly.** ✅ `PLATFORM_FEE_PERCENTAGE`, the platform BTCPay settings and both forwarders were removed in December 2026. Was: fee is already `0` in code — finish the job: remove `PLATFORM_FEE_PERCENTAGE` and the "attorney's share" math. The Lightning forwarding path still serves non-LUD-21 wallets, so it can't be deleted yet; the on-chain forwarder (`onchain_payment_forwarder`), however, may now be dead code — see item 2. Purge surcharge language from the docs.
 2. **Lawyer-owned issuing (goal #4) — ✅ done for both Lightning and on-chain, and on-chain went further than planned.** Lightning settles client → lawyer directly via the lawyer's own LNURL invoice + LUD-21 `verify` (`invoices.verify_url`), with the platform BTCPay path kept as a labeled custodial fallback. **On-chain shipped with no fallback at all**: `generate_onchain_payment` requires the lawyer's own configured BTCPay store and hard-errors if it's absent — there is no platform-mint-and-forward path left in the code, and no `is_direct` column exists (the dual-path design was simplified away during implementation). This means `onchain_payment_forwarder` may now be unreachable dead code — worth confirming and removing in a follow-up pass. See [Appendix A](#appendix-a--lawyer-btcpay-server-setup-instructions) and the dedicated analysis in [ONCHAIN_PAYMENT_METHODS_COMPARISON.md](ONCHAIN_PAYMENT_METHODS_COMPARISON.md), whose §11 implementation plan documents the original (not fully realized) design.
 3. ~~Booking isn't atomic.~~ **Resolved — via a different mechanism than originally planned here.** Idempotency is achieved through a unique constraint on `(lawyer_id, start_time, end_time)` scoped to `status IN ('booked','pending')` (see Step 5 above), not `payment_session_id`. Migration `003_split_payment_atomicity.sql` — which adds `uq_lawyer_time_slots_payment_session`, a unique index on `payment_session_id` — **is** present in `dump.sql` today (contradicting this doc's earlier claim it was missing), but current code never reads or writes `payment_session_id` in the booking path — the index exists in schema but is unused, not a dangling reference to missing code. No further action required for atomicity itself; the unused index could be dropped in a future schema-hygiene pass, but that's a nice-to-have, not a blocker.
 4. **24-hour access grant not implemented (goal #5).** Payment does not yet create an explicit time-boxed access token/session.

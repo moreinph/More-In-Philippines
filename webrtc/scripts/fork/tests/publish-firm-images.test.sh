@@ -31,6 +31,10 @@ fi
 if [[ "$1" == build && -n "${FAKE_SETUP_BUILD_FAIL:-}" ]]; then
   exit 1
 fi
+if [[ "$1" == push && -n "${FAKE_PUSH_FAIL_ONCE:-}" && "$2" == *"$FAKE_PUSH_FAIL_ONCE"* && ! -f "$T/push-failed-once" ]]; then
+  : >"$T/push-failed-once"
+  exit 1
+fi
 if [[ "$1" == push && -n "${FAKE_PUSH_FAIL:-}" && "$2" == *"$FAKE_PUSH_FAIL"* ]]; then
   exit 1
 fi
@@ -74,9 +78,9 @@ setup_test() {
   git config --global user.name "Test" && git config --global user.email test@example.invalid
   make_fakes
   make_fork_repo
-  export PATH="$T/bin:$PATH" AR_HOST="$AR" TMPDIR="$T/tmp"
+  export PATH="$T/bin:$PATH" AR_HOST="$AR" TMPDIR="$T/tmp" PUSH_RETRY_DELAY=0
   mkdir -p "$T/tmp"
-  unset FAKE_BUILD_FAIL FAKE_SETUP_BUILD_FAIL FAKE_PUSH_FAIL PAYMENTS_ENABLED VITE_WEB_LAWYER_SIGNUP
+  unset FAKE_BUILD_FAIL FAKE_SETUP_BUILD_FAIL FAKE_PUSH_FAIL FAKE_PUSH_FAIL_ONCE PAYMENTS_ENABLED VITE_WEB_LAWYER_SIGNUP
 }
 
 publish() { (cd "$T/repo" && bash "$SCRIPT" "$@") >"$T/out" 2>&1; }
@@ -96,6 +100,14 @@ test_builds_all_four_and_the_setup_image_then_pushes_all_five() {
   called "^docker tag $AR/setup:v0\.9\.17-firmc\.1 $AR/setup:latest$" ||
     { fail "did not tag setup:latest: $(calls)"; return 1; }
   called "^docker push $AR/setup:latest$" || fail "did not push setup:latest: $(calls)"
+}
+
+test_retries_a_transient_push_failure_once() {
+  FAKE_PUSH_FAIL_ONCE=peerjs:v0.9.17-firmc.1 publish v0.9.17-firmc.1 || { fail "$(cat "$T/out")"; return 1; }
+  local count
+  count=$(calls | grep -c "^docker push $AR/peerjs:v0\.9\.17-firmc\.1$")
+  [[ "$count" -eq 2 ]] || { fail "expected 2 push attempts for peerjs, got $count: $(calls)"; return 1; }
+  called "^docker push $AR/setup:latest$" || fail "did not finish publishing after retry: $(calls)"
 }
 
 test_moves_latest_only_after_every_push() {

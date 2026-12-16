@@ -525,7 +525,6 @@ The following locations were identified during the initial codebase audit as nee
 ### Paywall Server (`paywall-server`)
 
 - **`src/handlers/probono.rs` (lines ~234, 240, 583–584)** — `.unwrap()` on `Option` values from map lookups; convert to `ok_or_else(...)` + `AppError`.
-- **`src/services/forwarder.rs` (lines ~127, 130)** — forwarding errors logged to `eprintln!` but not returned to the caller; surface them as `AppError::Internal`.
 
 ### React Frontend (`src/`)
 

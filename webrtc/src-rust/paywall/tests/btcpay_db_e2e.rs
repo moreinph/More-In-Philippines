@@ -1,6 +1,5 @@
 use paywall::services::btcpay::{
-    create_btcpay_onchain_payment, get_btcpay_onchain_payment, record_btcpay_forward_error,
-    update_btcpay_onchain_received,
+    create_btcpay_onchain_payment, get_btcpay_onchain_payment, update_btcpay_onchain_received,
 };
 use sqlx::{postgres::PgPoolOptions, Pool, Postgres};
 use std::env;
@@ -100,7 +99,7 @@ async fn btcpay_onchain_create_and_fetch_roundtrip() {
 }
 
 #[tokio::test]
-async fn btcpay_onchain_update_and_error_recording() {
+async fn btcpay_onchain_update_is_read_back() {
     let pool = init_test_db().await;
 
     let lawyer_id = 2;
@@ -133,10 +132,6 @@ async fn btcpay_onchain_update_and_error_recording() {
     .await
     .expect("update_btcpay_onchain_received failed");
 
-    record_btcpay_forward_error(&pool, payment_id, "insufficient funds")
-        .await
-        .expect("record_btcpay_forward_error failed");
-
     let payment = get_btcpay_onchain_payment(&pool, payment_id)
         .await
         .expect("get_btcpay_onchain_payment failed")
@@ -147,6 +142,4 @@ async fn btcpay_onchain_update_and_error_recording() {
     assert_eq!(payment.platform_fee_sats, Some(1_000));
     assert_eq!(payment.lawyer_amount_sats, Some(9_000));
     assert!(payment.paid);
-    assert_eq!(payment.forward_error.as_deref(), Some("insufficient funds"));
-    assert_eq!(payment.forward_attempts, Some(1));
 }

@@ -419,7 +419,7 @@ Unset, the endpoint answers "The download is not available yet." and nothing els
 | `ROLL_NUMBER_HMAC_KEY` | Linking a lawyer's new account to an old one by roll number. Never change it once set. |
 | `CHUNK_BUCKET`, `CHUNK_SIGNING_SA` | The code chunks MoreInLaw - Offline's drafting helper reads |
 | `LOG_FORMAT` | `json` for one JSON object per log line |
-| `PAYMENTS_ENABLED` | Paid booking: the paywall accepts payments. The platform BTCPay values (`PLATFORM_WALLET`, `BTCPAY_*`) are no longer required. Lawyers' XBTPay stores need `ONCHAIN_PAYMENT_MODE=xbtpay` and `XBTPAY_URL`; static addresses need `ONCHAIN_PAYMENT_MODE=static`, `ELECTRUM_URL` and `ONCHAIN_NETWORK`. See `webrtc/.env.deploy.example`. Whether the site shows paid booking is set when the web image is built: the CI repo variable `PAYMENTS_ENABLED` (unset = shown, `false` = hidden). |
+| `PAYMENTS_ENABLED` | Paid booking: the paywall accepts payments. Lawyers' XBTPay stores need `ONCHAIN_PAYMENT_MODE=xbtpay` and `XBTPAY_URL`; static addresses need `ONCHAIN_PAYMENT_MODE=static`, `ELECTRUM_URL` and `ONCHAIN_NETWORK`. See `webrtc/.env.deploy.example`. Whether the site shows paid booking is set when the web image is built: the CI repo variable `PAYMENTS_ENABLED` (unset = shown, `false` = hidden). |
 
 **Never set** `IMAGE_TAG` or `APP_VERSION` in the file. `deploy-roll.sh` sets them on every
 deploy so they always match the images.

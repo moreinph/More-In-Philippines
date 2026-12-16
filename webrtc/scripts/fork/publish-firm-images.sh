@@ -74,16 +74,27 @@ mkdir -p "$WORK/setup"
 bash webrtc/scripts/make-deploy-bundle.sh "$WORK/setup/setup.tgz" standard "$tag" "$AR_HOST"
 docker build -f webrtc/Dockerfile.setup -t "$AR_HOST/setup:$tag" "$WORK/setup"
 
+# GHCR occasionally denies a brand-new package's first cross-repo layer mount right after the
+# source package is created; one short retry clears it without hiding real auth errors.
+PUSH_RETRY_DELAY="${PUSH_RETRY_DELAY:-3}"
+push_image() {
+  local ref="$1"
+  if ! docker push "$ref"; then
+    sleep "$PUSH_RETRY_DELAY"
+    docker push "$ref"
+  fi
+}
+
 for img in backend web yjs peerjs; do
   say "pushing $img:$tag"
-  docker push "$AR_HOST/$img:$tag"
+  push_image "$AR_HOST/$img:$tag"
 done
 
 say "pushing setup:$tag"
-docker push "$AR_HOST/setup:$tag"
+push_image "$AR_HOST/setup:$tag"
 
 say "updating setup:latest to $tag"
 docker tag "$AR_HOST/setup:$tag" "$AR_HOST/setup:latest"
-docker push "$AR_HOST/setup:latest"
+push_image "$AR_HOST/setup:latest"
 
 say "published $tag to $AR_HOST"

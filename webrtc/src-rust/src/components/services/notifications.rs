@@ -68,6 +68,9 @@ pub enum NotifType {
     /// A client knocked on the lawyer's video room while nobody was in it, so the lawyer
     /// hears of them wherever they are in the app.
     RoomKnock,
+    /// A client who paid for this consultation is in the lawyer's room, or waiting for the
+    /// earlier call to end; the server lets them in, so this is the lawyer's only sign.
+    RoomPaidClient,
     /// A client sent a pro bono request; sent to the lawyer it was sent to, who had no other sign.
     ProBonoRequested,
     /// A newer release is out; sent to each Host of a firm's own server.
@@ -109,6 +112,7 @@ impl NotifType {
             Self::ReferralAccepted => "referral_accepted",
             Self::ReferralDeclined => "referral_declined",
             Self::RoomKnock => "room_knock",
+            Self::RoomPaidClient => "room_paid_client",
             Self::ProBonoRequested => "probono_requested",
             Self::ReleaseAvailable => "release_available",
             #[cfg(feature = "sync")]
@@ -145,6 +149,7 @@ impl NotifType {
             Self::ReferralAccepted => "Referral accepted",
             Self::ReferralDeclined => "Referral declined",
             Self::RoomKnock => "A client is waiting in your room",
+            Self::RoomPaidClient => "Your client is in your room",
             Self::ProBonoRequested => "New pro bono request",
             Self::ReleaseAvailable => "A new MoreInLaw version is available",
             #[cfg(feature = "sync")]
@@ -229,6 +234,11 @@ mod tests {
             assert_eq!(t.as_str(), name);
             assert!(name.len() <= 30);
         }
+    }
+
+    #[test]
+    fn a_paid_client_notice_is_room_paid_client() {
+        assert_eq!(NotifType::RoomPaidClient.as_str(), "room_paid_client");
     }
 
     #[test]

@@ -71,10 +71,6 @@ async fn main() -> std::io::Result<()> {
         .await
         .expect("Failed to create btcpay_onchain_payments table");
 
-    if !config.platform_wallet.is_empty() {
-        db.record_platform_wallet(&config.platform_wallet).await;
-    }
-
     // Lightning invoice cleanup loop
     let db_clone = db.pool.clone();
     tokio::spawn(async move {
@@ -85,11 +81,6 @@ async fn main() -> std::io::Result<()> {
             tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
         }
     });
-
-    // The custodial forwarders (platform receives, then pays the lawyer) no longer start:
-    // XBTPay only receives, straight into each lawyer's own store, so there is nothing to
-    // forward. Their tables stay until a later deploy, so a rollback still runs.
-    tracing::info!("payment forwarders retired: lawyers are paid directly by their own stores");
 
     // Static-address on-chain watcher. Reads the private Electrum server and only touches rows
     // with watch_status set, so it runs independently of BTCPay and does nothing until the new
