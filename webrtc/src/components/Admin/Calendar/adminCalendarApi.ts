@@ -34,6 +34,22 @@ export async function fetchAdminCalendarEvents(
   return data;
 }
 
+/** A time from the caller's own connected calendar, from `GET /db_api/admin/schedule/external`. */
+export interface ExternalBlock {
+  id: number;
+  start_time: string;
+  end_time: string;
+  title: string | null;
+}
+
+/** The caller's own connected-calendar times for the dates on screen. Read-only. */
+export async function fetchExternalBlocks(window: CalendarWindow): Promise<ExternalBlock[]> {
+  const { data } = await api.get<ExternalBlock[]>("/db_api/admin/schedule/external", {
+    params: { from: window.start.toISOString(), to: window.end.toISOString() },
+  });
+  return data;
+}
+
 export interface NewOwnEventBody {
   start_time: string;
   end_time: string;
