@@ -12,7 +12,7 @@ use crate::database::Database;
 use crate::encrypt;
 use crate::services::btcpay::{
     create_btcpay_onchain_payment, get_btcpay_onchain_payment, update_btcpay_onchain_received,
-    BtcPayClient, BtcPayOnchainPayment, StoreAsset,
+    BtcPayClient, BtcPayOnchainPayment, OnchainStatus, StoreAsset,
 };
 use crate::services::electrum;
 use crate::services::onchain_watcher::{self, CreateRequestError, NewRequest, OnchainSettings};
@@ -431,6 +431,44 @@ pub(crate) fn choose_method(
         Some("bolt12") => Ok(OnchainMethod::Bolt12),
         Some("bridge") => Ok(OnchainMethod::Bridge),
         Some(_) => Err(()),
+    }
+}
+
+fn short_payment_json(
+    payment: &BtcPayOnchainPayment,
+    status: &OnchainStatus,
+    received: i64,
+    expired: bool,
+) -> Value {
+    let expired = expired || matches!(status.invoice_status.as_str(), "Expired" | "Invalid");
+    let due = status.due_sats.unwrap_or(0);
+    let uri = (!expired && due > 0).then(|| bip21(&payment.address, due));
+    json!({
+        "payment_id": payment.id,
+        "address": payment.address,
+        "amount_received_sats": received,
+        "amount_due_sats": due,
+        "paid": false,
+        "txid": null,
+        "paid_via": status.paid_via,
+        "status": if expired { "expired" } else { "underpaid" },
+        "bip21": uri,
+        "qr_svg": uri.as_deref().map(qr_svg),
+        "expires_at": payment.expires_at,
+        "expired": expired,
+    })
+}
+
+/// The screen's status once the fee has arrived. XBTPay's own invoice status is left out:
+/// it can call the invoice expired while still waiting on the network fee it added (F12).
+/// Only the booking's own expiry makes a payment late.
+fn covered_payment_status(is_settled: bool, expired: bool) -> &'static str {
+    if expired {
+        "expired"
+    } else if is_settled {
+        "paid"
+    } else {
+        "confirming"
     }
 }
 
@@ -853,7 +891,13 @@ pub async fn check_onchain_payment(
         .await
     {
         Ok(status) => {
-            // If we have a payment, update DB and calculate fees
+            // A part payment books nothing and writes no txid: the txid is what lets
+            // add_booked_slot book. The client is asked for the rest at the same address.
+            if let (Some(received), false) = (status.amount_sats, status.covered) {
+                return HttpResponse::Ok()
+                    .json(short_payment_json(&payment, &status, received, expired));
+            }
+
             if let (Some(txid), Some(amount_sats)) = (&status.txid, status.amount_sats) {
                 let platform_fee = 0i64;
                 let lawyer_amount = amount_sats;
@@ -938,13 +982,7 @@ pub async fn check_onchain_payment(
                     }
                 }
 
-                // An on-chain transaction in hand is at least confirming. Lightning has no such
-                // phase: a payment there is either settled or not yet made.
-                let payment_status = match store_status(&status.invoice_status, is_settled, expired)
-                {
-                    "waiting" if status.paid_via == Some("onchain") => "confirming",
-                    other => other,
-                };
+                let payment_status = covered_payment_status(is_settled, expired);
 
                 return HttpResponse::Ok().json(json!({
                     "payment_id": payment.id,
@@ -958,7 +996,7 @@ pub async fn check_onchain_payment(
                     "status": payment_status,
                     "message": if is_settled { "Payment confirmed!" } else { "Transaction detected, confirming..." },
                     "expires_at": payment.expires_at,
-                    "expired": expired || status.invoice_status == "Expired",
+                    "expired": expired,
                 }));
             }
 
@@ -1391,5 +1429,80 @@ mod xbtpay_choice_tests {
         assert_eq!(onchain_options(true, false, true, true), (false, true));
         assert_eq!(onchain_options(true, true, false, true), (true, false));
         assert_eq!(onchain_options(true, true, true, false), (true, false));
+    }
+
+    fn store_row() -> BtcPayOnchainPayment {
+        let now = chrono::Utc::now();
+        BtcPayOnchainPayment {
+            id: 5,
+            lawyer_id: 7,
+            client_id: Some(9),
+            btcpay_invoice_id: "inv".into(),
+            address: "xbt1qaddress".into(),
+            txid: None,
+            amount_received_sats: None,
+            platform_fee_sats: None,
+            lawyer_amount_sats: None,
+            paid: false,
+            forwarded: true,
+            created_at: now,
+            paid_at: None,
+            expires_at: now + chrono::Duration::minutes(30),
+            watch_status: None,
+            expected_amount_sats: None,
+            bolt12_invoice: None,
+            payment_hash: None,
+            receipt_preimage: None,
+            slot_id: None,
+            paid_via: None,
+            bridge_hold_invoice: None,
+            bridge_incoming_msat: None,
+            bridge_outgoing_msat: None,
+            bridge_spread: None,
+            bridge_cltv_delta: None,
+            bridge_status: None,
+            settled_at: None,
+        }
+    }
+
+    fn short(invoice_status: &str) -> OnchainStatus {
+        OnchainStatus {
+            invoice_status: invoice_status.into(),
+            txid: Some("tx0".into()),
+            amount_sats: Some(2_000),
+            is_settled: false,
+            covered: false,
+            due_sats: Some(1_000),
+            paid_via: Some("onchain"),
+        }
+    }
+
+    #[test]
+    fn short_payment_asks_for_the_rest_without_a_txid() {
+        let v = short_payment_json(&store_row(), &short("New"), 2_000, false);
+        assert_eq!(v["status"], "underpaid");
+        assert_eq!(v["paid"], false);
+        assert!(v["txid"].is_null());
+        assert_eq!(v["amount_received_sats"], 2_000);
+        assert_eq!(v["amount_due_sats"], 1_000);
+        assert_eq!(v["bip21"], "bitcoin:xbt1qaddress?amount=0.00001000");
+        assert!(v["qr_svg"].as_str().unwrap().contains("<svg"));
+    }
+
+    #[test]
+    fn short_payment_on_an_expired_invoice_reports_what_arrived() {
+        let v = short_payment_json(&store_row(), &short("Expired"), 2_000, false);
+        assert_eq!(v["status"], "expired");
+        assert_eq!(v["expired"], true);
+        assert_eq!(v["amount_received_sats"], 2_000);
+        assert!(v["bip21"].is_null());
+        assert!(v["txid"].is_null());
+    }
+
+    #[test]
+    fn a_covered_payment_ignores_xbtpay_expiring_its_invoice() {
+        assert_eq!(covered_payment_status(false, false), "confirming");
+        assert_eq!(covered_payment_status(true, false), "paid");
+        assert_eq!(covered_payment_status(true, true), "expired");
     }
 }

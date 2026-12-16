@@ -186,7 +186,9 @@ interface OnchainStatusResponse {
 	amount_received_sats: number | null;
 	paid: boolean;
 	txid: string | null;
-	status: 'waiting' | 'confirming' | 'paid' | 'expired' | 'forwarded' | 'funded' | 'settled' | 'refunded' | 'failed';
+	/** `underpaid`: XBTPay saw a payment short of the fee; nothing is booked until the rest arrives. */
+	status: 'waiting' | 'underpaid' | 'confirming' | 'paid' | 'expired' | 'forwarded' | 'funded' | 'settled' | 'refunded' | 'failed';
+	amount_due_sats?: number;
 	/** XBTPay only. For "lightning" `txid` is the payment hash, not a transaction. */
 	paid_via?: 'onchain' | 'lightning' | 'bridge' | null;
 	message: string;
@@ -201,8 +203,8 @@ interface OnchainStatusResponse {
 	amount_sats?: number;
 	fee_sats?: number;
 	amount_btc?: string;
-	bip21?: string;
-	qr_svg?: string;
+	bip21?: string | null;
+	qr_svg?: string | null;
 }
 
 /** Modal for booking a slot: Lightning invoice (QR/verify) or Pro Bono code; fetches user, invoice, validates and books. */
@@ -318,6 +320,7 @@ export default function PaymentModal({
 	// XBTPay: the invoice shown inline, how it was paid, and which card was picked (null on a
 	// resume or a retry that never saw the choice, so no `method` is sent and the paywall decides).
 	const [xbtpayInvoice, setXbtpayInvoice] = useState<XbtpayInvoice | null>(null);
+	const [xbtpayShort, setXbtpayShort] = useState<{ receivedSats: number; dueSats: number } | null>(null);
 	const [bolt12Invoice, setBolt12Invoice] = useState<Bolt12Invoice | null>(null);
 	const [bolt12Expired, setBolt12Expired] = useState(false);
 	const [onchainPaidVia, setOnchainPaidVia] = useState<'onchain' | 'lightning' | 'bolt12' | 'bridge' | null>(null);
@@ -663,6 +666,7 @@ export default function PaymentModal({
         onchainBookedRef.current = false;
         setOnchainStatic(null);
         setXbtpayInvoice(null);
+        setXbtpayShort(null);
         setBolt12Invoice(null);
         setBolt12Expired(false);
         setOnchainPaidVia(null);
@@ -814,6 +818,16 @@ export default function PaymentModal({
                     return;
                 }
             }
+            if (s.status === 'underpaid' && typeof s.amount_received_sats === 'number' && typeof s.amount_due_sats === 'number') {
+                const due = s.amount_due_sats;
+                setXbtpayShort({ receivedSats: s.amount_received_sats, dueSats: due });
+                setXbtpayInvoice((prev) => prev && {
+                    ...prev, amountSats: due, amountBtc: (due / 100_000_000).toFixed(8),
+                    bip21: s.bip21 ?? prev.bip21, qrSvg: s.qr_svg ?? prev.qrSvg,
+                });
+                setOnchainStatus('waiting');
+                return;
+            }
             if (s.txid) {
                 // Transaction detected — BTCPay has seen it (may still be 0-conf).
                 setOnchainTxid(s.txid);
@@ -836,7 +850,10 @@ export default function PaymentModal({
             } else if (s.expired === true) {
                 stopOnchainPoll();
                 clearPendingPayment(lawyerId);
-                setErrorMessage("Payment expired before any transaction was detected.");
+                const arrived = s.amount_received_sats ?? 0;
+                setErrorMessage(arrived > 0
+                    ? `This invoice expired. ${arrived.toLocaleString()} sats reached the lawyer's XBTPay store; contact the lawyer about them.`
+                    : "Payment expired before any transaction was detected.");
                 setStep('error');
             } else {
                 setOnchainStatus('waiting');
@@ -849,7 +866,7 @@ export default function PaymentModal({
     setStep('onchain-wait'); setErrorMessage("");
     setOnchainStatus('waiting'); setOnchainTxid(null); setOnchainAmountSats(null);
     onchainBookedRef.current = false;
-    setOnchainPaidVia(null); setXbtpayInvoice(null); setBolt12Invoice(null); setBolt12Expired(false);
+    setOnchainPaidVia(null); setXbtpayInvoice(null); setXbtpayShort(null); setBolt12Invoice(null); setBolt12Expired(false);
     setBridgeInvoice(null); setBridgeState('waiting');
     if (onchainMethod === 'bridge') bridgeWindowEndRef.current = Date.now() + BRIDGE_WINDOW_MS;
     try {
@@ -1400,7 +1417,7 @@ export default function PaymentModal({
                         onNewPrice={() => void newBridgeQuote(true)} onChooseAnother={chooseAnotherWay} />
                 )}
 
-                {onchainStatus === "waiting" && xbtpayInvoice && <XbtpayPaymentView invoice={xbtpayInvoice} compact={compact} footerBg={pinBg} />}
+                {onchainStatus === "waiting" && xbtpayInvoice && <XbtpayPaymentView invoice={xbtpayInvoice} compact={compact} footerBg={pinBg} underpaid={xbtpayShort ?? undefined} />}
 
                 {onchainStatus === "waiting" && !bolt12Invoice && payingByOffer && (
                 <>
