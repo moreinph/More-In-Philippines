@@ -4176,9 +4176,6 @@ mod tests {
         /// which is the documented best-effort behaviour and irrelevant to delivery.
         fn manager_with_knock(probe: &Addr<Probe>) -> WebSocketManager {
             let pool = PgPoolOptions::new()
-                // sqlx retries a refused connection until this timeout (30 s by default), so
-                // with no Postgres on localhost the admit spawn outlived seen_when's 5 s window.
-                .acquire_timeout(std::time::Duration::from_millis(100))
                 .connect_lazy("postgres://user:pass@localhost/db")
                 .expect("lazy pool construction should never need a live connection");
             let mgr = WebSocketManager::new(pool);
@@ -4403,9 +4400,6 @@ mod tests {
 
         fn empty_manager() -> WebSocketManager {
             let pool = PgPoolOptions::new()
-                // sqlx retries a refused connection until this timeout (30 s by default), so
-                // with no Postgres on localhost the admit spawn outlived seen_when's 5 s window.
-                .acquire_timeout(std::time::Duration::from_millis(100))
                 .connect_lazy("postgres://user:pass@localhost/db")
                 .expect("lazy pool construction should never need a live connection");
             WebSocketManager::new(pool)
