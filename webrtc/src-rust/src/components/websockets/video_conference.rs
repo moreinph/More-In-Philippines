@@ -3916,6 +3916,7 @@ mod tests {
         /// touches `db_pool` -- so exercising it needs no live Postgres instance.
         fn test_manager() -> WebSocketManager {
             let pool = PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
                 .connect_lazy("postgres://user:pass@localhost/db")
                 .expect("lazy pool construction should never need a live connection");
             WebSocketManager::new(pool)
@@ -4139,6 +4140,7 @@ mod tests {
         /// which is the documented best-effort behaviour and irrelevant to delivery.
         fn manager_with_knock(probe: &Addr<Probe>) -> WebSocketManager {
             let pool = PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
                 .connect_lazy("postgres://user:pass@localhost/db")
                 .expect("lazy pool construction should never need a live connection");
             let mgr = WebSocketManager::new(pool);
@@ -4363,6 +4365,7 @@ mod tests {
 
         fn empty_manager() -> WebSocketManager {
             let pool = PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
                 .connect_lazy("postgres://user:pass@localhost/db")
                 .expect("lazy pool construction should never need a live connection");
             WebSocketManager::new(pool)
