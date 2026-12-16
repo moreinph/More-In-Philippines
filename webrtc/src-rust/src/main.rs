@@ -124,9 +124,10 @@ use crate::components::database::database_query::{
     create_admin_calendar_event, delete_admin_calendar_event, get_admin_calendar_events,
     get_all_unavailable_slots, get_approved_lawyers_resources, get_booking_by_id,
     get_lawyer_unavailable_slots, get_lawyers, get_my_bookings, get_my_client_bookings,
-    get_my_client_bookings_summary, get_my_unavailable_slots, get_paralegal_resources, get_rooms,
-    get_user_bookings_from_a_lawyer, join_room, leave_room, release_slot, reserve_slot,
-    store_probono_docs, update_admin_calendar_event, update_task_status, update_unavailable_slot,
+    get_my_client_bookings_summary, get_my_external_blocks, get_my_unavailable_slots,
+    get_paralegal_resources, get_rooms, get_user_bookings_from_a_lawyer, join_room, leave_room,
+    release_slot, reserve_slot, store_probono_docs, update_admin_calendar_event,
+    update_task_status, update_unavailable_slot,
 };
 use crate::components::database::refund_actions::{
     give_destination, mark_paid, refund_for_booking,
@@ -1351,6 +1352,10 @@ async fn main() -> std::io::Result<()> {
                                             // distinct resources, and actix's router matches
                                             // path before method, so the second registration
                                             // would shadow the first rather than adding a method.
+                                            .route(
+                                                "/external",
+                                                web::get().to(get_my_external_blocks),
+                                            )
                                             .service(
                                                 web::resource("/events")
                                                     .route(web::get().to(get_admin_calendar_events))
