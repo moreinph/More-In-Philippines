@@ -353,6 +353,13 @@ async fn lawyer_page(
     }))
 }
 
+// Every hold starts short, whatever the method: the paywall stretches it to the payment's own
+// expiry once a payment exists. A flat 24 h for on-chain kept a slot from everyone for a day
+// after a start that failed or a tab that closed (F6).
+fn hold_duration(_payment_method: Option<&str>) -> chrono::Duration {
+    chrono::Duration::minutes(30)
+}
+
 // Reserves a time slot for a short-lived 'pending' hold for the authenticated end-user
 // before payment, makes the partial unique index atomic
 // a second end-user going for the same slot gets a 409 CONFLICT and never reaches payment.
@@ -466,16 +473,9 @@ pub async fn reserve_slot(
         ));
     }
 
-    // Claim the slot as a hold sized to the payment method's own expiry window: on-chain
-    // BTCPay checkouts are valid for 24 hours, Lightning invoices for 30 minutes. ON
-    // CONFLICT against the partial unique index makes this a no-op if someone already
+    // ON CONFLICT against the partial unique index makes this a no-op if someone already
     // holds/booked it.
-    let hold_duration = if slot.payment_method.as_deref() == Some("onchain") {
-        chrono::Duration::hours(24)
-    } else {
-        chrono::Duration::minutes(30)
-    };
-    let reserved_until = chrono::Utc::now() + hold_duration;
+    let reserved_until = chrono::Utc::now() + hold_duration(slot.payment_method.as_deref());
 
     let inserted = sqlx::query!(
         "INSERT INTO public.lawyer_time_slots
@@ -2806,5 +2806,24 @@ mod unwatched_payment_tests {
     #[test]
     fn xbtpay_payment_without_txid_or_paid_is_not_seen() {
         assert!(!unwatched_payment_seen(false, None));
+    }
+}
+
+#[cfg(test)]
+mod hold_duration_tests {
+    use super::hold_duration;
+
+    // A start that fails, or a closed tab, must not keep the slot from everyone for a day (F6).
+    #[test]
+    fn an_onchain_hold_starts_as_short_as_a_lightning_one() {
+        assert_eq!(
+            hold_duration(Some("onchain")),
+            chrono::Duration::minutes(30)
+        );
+        assert_eq!(
+            hold_duration(Some("lightning")),
+            chrono::Duration::minutes(30)
+        );
+        assert_eq!(hold_duration(None), chrono::Duration::minutes(30));
     }
 }
