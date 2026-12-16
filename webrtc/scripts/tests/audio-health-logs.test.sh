@@ -237,6 +237,7 @@ t_rejects_a_room_id_with_shell_characters() {
 REGISTER_REQ="2026-11-25T03:07:01.000000Z  INFO [presence] register session request peer_id=\"$PEER_B\" room_id=\"22\" display_name=\"Atty Juan Cruz\""
 CONN_LINE='2026-11-25T03:08:40.000000Z  WARN [conn] t=1m38s room=22 side=client peer=9c1e77ab browser=chrome/131 signaling=open turn=yes trigger=change | other=b0aa1111 state=connecting ice=checking path=- verdict=connecting pair=- cand=h1s1p0r1m0/- audio=none video=none vcodec=- vdec=- dials=1 offer=ours'
 OTHER_ROOM_CONN='2026-11-25T03:08:41.000000Z  INFO [conn] t=0m05s room=220 side=client peer=x browser=chrome/131 signaling=open turn=yes trigger=change | other=-'
+CHAT_LINE='2026-11-25T03:08:43.000000Z  WARN [chat] t=1m41s room=22 side=lawyer role=lawyer peer=b0aa1111 clock=-243s signer=ok relays=ok trigger=change | other=9c1e77ab stage=awaiting-invite verdict=awaiting-invite for=247s err=- kp=3 welcome=0 stale=no stale_invites=2 ghosts=0'
 
 t_raw_keeps_display_name_and_full_peer_id() {
   local out; out="$(printf '%s\n' "$REGISTER_REQ" "$LEAVE_CLIENT" | bash "$SCRIPT" format --raw)"
@@ -271,6 +272,14 @@ t_raw_call_passes_lines_through_unformatted() {
   ! grep -q "room=220" <<<"$out" || fail "other room shown: $out"
   called "logging read .*\[presence\]" || fail "query changed: $(calls)"
   called "--format=value(jsonPayload.message)" || fail "asked gcloud for another format: $(calls)"
+}
+
+t_raw_live_and_call_keep_chat_lines() {
+  local out; out="$(FAKE_LINES="$(printf '%s\n' "$CHAT_LINE" "$CONN_LINE")" bash "$SCRIPT" live --raw 2>/dev/null)"
+  grep -qF "$CHAT_LINE" <<<"$out" || fail "chat line changed or missing: $out"
+  out="$(FAKE_LINES="$(printf '%s\n' "$CHAT_LINE")" bash "$SCRIPT" call 22 --raw 2>/dev/null)"
+  grep -qF "$CHAT_LINE" <<<"$out" || fail "chat line dropped from the call: $out"
+  called 'jsonPayload.message:\"\[chat\]\"' || fail "query does not ask for chat lines: $(calls)"
 }
 
 t_default_output_still_strips_names() {

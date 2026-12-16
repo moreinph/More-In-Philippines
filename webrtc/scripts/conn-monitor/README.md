@@ -2,8 +2,9 @@
 
 A live picture of a video call, drawn from the server log: who is in the call, how each pair is
 connected (same network, direct, or through the relay), which pairs failed and why, plus delay and
-loss. It shows a 3D map or a 2D call-health view, each person's and each pair's details, and the
-raw `[conn]` lines with export.
+loss; and beside it, whose encrypted chat is open and why a stuck one is stuck (a device clock off,
+relays blocked, or the signing prompt). Each picture is a 3D map or a 2D health view, either can
+be hidden with Show, and the raw `[conn]` and `[chat]` lines can be exported.
 
 It is a temporary diagnostic that runs only on your computer. It changes nothing in the app and is
 never deployed.
@@ -39,7 +40,9 @@ scripts/audio-health-logs.sh call 22 --raw --since 3h --server prod | npm run co
 Then open <http://127.0.0.1:4646>. Set `PORT=4647` if 4646 is taken. Ctrl-C stops it.
 
 The page updates as lines arrive. A `[conn]` line is written when a link changes (after it holds
-about 6 s), every 5 minutes, and when someone leaves. Delay and loss come from the sound reports,
+about 6 s), every 5 minutes, and when someone leaves; a `[chat]` line on the same schedule, plus
+once when a chat line has gone a minute without opening. Between reports the page keeps counting
+how long a chat has been stuck. Delay and loss come from the sound reports,
 about once a minute. "Input ended" means the log stream stopped (a finished `call` read, or the
 backend exited); what was received stays on screen and can still be exported.
 
@@ -49,7 +52,8 @@ backend exited); what was received stays on screen and can still be exported.
 |---|---|
 | `[presence] register session request` | the person's display name |
 | `[presence] session registered` / `unregistered` | lawyer or client before a report arrives; leaving |
-| `[conn] …` | each person's view of every link: state, path, verdict, address types, counts |
+| `[conn] …` | each person's view of every link: state, path, verdict, address types, counts; browser and device |
+| `[chat] …` | each person's chat line to every other: stage, how long, errors; their clock offset, signer and relays |
 | `[audio-health] … other=` | delay (`rtt`), loss and screen sharing per link |
 | `approaching time limit` / `time limit reached` | the session clock, in Activity |
 
@@ -60,7 +64,7 @@ Homes in 3D are a guess: people whose link is LAN share a home; everyone else ge
 
 `--raw` keeps display names, which the default `audio-health-logs.sh` output removes. The monitor
 holds them in memory only, answers only on 127.0.0.1 to a localhost address, and writes nothing to
-disk. Exports contain only the raw `[conn]` lines and short peer ids, never names, so a file can go
+disk. Exports contain only the raw `[conn]` and `[chat]` lines and short peer ids, never names, so a file can go
 into a ticket. Keep the page itself off shared screens.
 
 ## Tests

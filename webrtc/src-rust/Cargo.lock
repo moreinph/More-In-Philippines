@@ -3584,9 +3584,9 @@ dependencies = [
 
 [[package]]
 name = "moreinlaw-kernel"
-version = "0.7.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b9de8171099685524d02551f87f4a952343b883d851d0c09479fedaff64654b"
+checksum = "10b53f482dcb0f79a55ae76d475aaf0599464deb411d174a37f69bb4c2fcc87c"
 dependencies = [
  "base64 0.21.7",
  "nostr 0.33.0",

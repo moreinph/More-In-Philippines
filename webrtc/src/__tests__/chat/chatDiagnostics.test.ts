@@ -12,6 +12,10 @@ import {
   recordChatGhostDropped,
   recordChatGroupChoice,
   recordChatStrayMessage,
+  recordChatStaleInvite,
+  recordChatRoomState,
+  getChatRoomState,
+  STALE_INVITE_COUNT_MAX_AGE_S,
   forgetChatLine,
   getChatLineDiag,
   formatChatDiagnostics,
@@ -37,6 +41,7 @@ const record = (over: Partial<ChatLineDiag> = {}): ChatLineDiag => ({
   groupChosenBy: null,
   strayMessages: 0,
   lastStrayGroupId: null,
+  staleInvites: 0,
   ...over,
 });
 
@@ -235,5 +240,45 @@ describe("a chat split across two groups", () => {
     expect(text).toContain("groups=2");
     expect(text).toContain("chosen=recorded");
     expect(text).toContain("stray×1@bbbb2222");
+  });
+});
+
+describe("invites dropped as too old", () => {
+  afterEach(() => forgetChatLine(PEER));
+
+  test("each one is counted on the line, without moving its stage", () => {
+    recordChatStage(PEER, "awaiting-invite");
+    recordChatStaleInvite(PEER, 245);
+    recordChatStaleInvite(PEER, 250);
+    expect(getChatLineDiag(PEER)?.staleInvites).toBe(2);
+    expect(getChatLineDiag(PEER)?.stage).toBe("awaiting-invite");
+  });
+
+  test("a stale invite for a line not seen yet still starts its record", () => {
+    recordChatStaleInvite(PEER, 245);
+    expect(getChatLineDiag(PEER)?.staleInvites).toBe(1);
+  });
+
+  test("an invite from an earlier call, over half an hour old, is not counted", () => {
+    recordChatStage(PEER, "awaiting-invite");
+    recordChatStaleInvite(PEER, STALE_INVITE_COUNT_MAX_AGE_S + 1);
+    recordChatStaleInvite(PEER, 86_400);
+    recordChatStaleInvite(PEER, STALE_INVITE_COUNT_MAX_AGE_S);
+    expect(getChatLineDiag(PEER)?.staleInvites).toBe(1);
+  });
+
+  test("an empty peer key is ignored", () => {
+    recordChatStaleInvite("", 245);
+    expect(getChatLineDiag("")).toBeNull();
+  });
+});
+
+describe("room chat state", () => {
+  test("starts unknown, then keeps what the chat last recorded", () => {
+    expect(getChatRoomState()).toEqual({ signer: "-", relays: "-" });
+    recordChatRoomState({ signer: "refused", relays: "degraded" });
+    expect(getChatRoomState()).toEqual({ signer: "refused", relays: "degraded" });
+    recordChatRoomState({ signer: "ok", relays: "ok" });
+    expect(getChatRoomState()).toEqual({ signer: "ok", relays: "ok" });
   });
 });

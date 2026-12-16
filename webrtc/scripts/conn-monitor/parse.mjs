@@ -1,6 +1,6 @@
-// Reads one call log line: who joined or left, how each person sees each link, delay and loss.
-// If a line shape changes, people show as bare ids, links stop updating or the Diagnostics feed
-// stays empty. This runs when the user pipes a call log into the call monitor.
+// Reads one call log line: who joined or left, how each person sees each link and chat, delay and
+// loss. If a line shape changes, people show as bare ids, links or chats stop updating, or the
+// Diagnostics feed stays empty. This runs when the user pipes a call log into the call monitor.
 
 const STAMPED = /^(\d{4}-\d\d-\d\dT[\d:.]+Z?)\s+(TRACE|DEBUG|INFO|WARN|ERROR)\s+(.*)$/;
 // tracing's compact format writes fields as key=value or key="value with spaces".
@@ -69,11 +69,58 @@ function parseConn(base, msg) {
     side: dashNull(head.side),
     role: dashNull(head.role),
     browser: dashNull(head.browser),
+    device: dashNull(head.device),
     other: dashNull(other),
     head,
     fields,
     text,
     warn: base.level ? base.level === 'WARN' : connWarns(head, body),
+  };
+}
+
+/** The server's own WARN rule (`format_chat_lines`), for a line that arrives without a level. */
+function chatWarns(clockS, head, f) {
+  return (clockS !== null && Math.abs(clockS) >= 60)
+    || !['ok', '-', undefined].includes(head.signer)
+    || (f.stage !== undefined && f.stage !== 'open' && (f.forS ?? 0) >= 60)
+    || ['failed', 'timed-out', 'relays-unreachable', 'peer-key-package-stale'].includes(f.verdict)
+    || (f.staleInvites ?? 0) > 0;
+}
+
+function parseChat(base, msg) {
+  const text = msg.slice(msg.indexOf('[chat]')).trimEnd();
+  const bar = text.indexOf(' | ');
+  if (bar < 0) return null;
+  const head = fieldsOf(text.slice(0, bar));
+  const body = fieldsOf(text.slice(bar + 3));
+  if (!head.room || !head.peer || body.other === undefined) return null;
+  const clockS = num(head.clock);
+  const fields = body.stage === undefined ? {} : {
+    stage: body.stage,
+    verdict: body.verdict,
+    forS: num(body.for),
+    err: body.err,
+    kp: num(body.kp),
+    welcome: num(body.welcome),
+    stale: body.stale,
+    staleInvites: num(body.stale_invites),
+    ghosts: num(body.ghosts),
+  };
+  return {
+    ...base,
+    kind: 'chat',
+    room: head.room,
+    peer: head.peer,
+    side: dashNull(head.side),
+    role: dashNull(head.role),
+    clockS,
+    signer: dashNull(head.signer),
+    relays: dashNull(head.relays),
+    trigger: head.trigger ?? null,
+    other: dashNull(body.other),
+    fields,
+    text,
+    warn: base.level ? base.level === 'WARN' : chatWarns(clockS, head, fields),
   };
 }
 
@@ -113,6 +160,7 @@ export function parseLine(raw) {
   const { at, level, msg, extra } = parts;
   const base = { at, level };
   if (msg.includes('[conn] ')) return parseConn(base, msg);
+  if (msg.includes('[chat] ')) return parseChat(base, msg);
   // EVENT and SUMMARY lines describe one person, not a link.
   if (/\[audio-health\] t=/.test(msg)) return parseAudio(base, msg);
   if (msg.includes('[presence] register session request')) return presence(base, msg, extra, 'join');
