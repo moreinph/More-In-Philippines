@@ -7500,3 +7500,10 @@ CREATE TABLE IF NOT EXISTS public.calendar_written_events (
     updated_at     timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (target_id, booking_id)
 );
+
+-- Mirror of db/migrations/150_calendar_source_owner.sql. A connected calendar is owned by a user,
+-- not a lawyer profile, so a Host or paralegal can connect one too.
+ALTER TABLE public.calendar_sources DROP CONSTRAINT IF EXISTS calendar_sources_lawyer_id_fkey;
+ALTER TABLE public.calendar_sources DROP CONSTRAINT IF EXISTS calendar_sources_owner_fkey;
+ALTER TABLE public.calendar_sources ADD CONSTRAINT calendar_sources_owner_fkey
+    FOREIGN KEY (lawyer_id) REFERENCES public.users(id) ON DELETE CASCADE;
