@@ -115,6 +115,8 @@ pub struct BtcPayInvoice {
     pub id: String,
     pub status: String, // "New", "Processing", "Expired", "Invalid", "Settled"
     pub amount: String,
+    #[serde(default)]
+    pub currency: String,
     #[serde(rename = "checkoutLink")]
     pub checkout_link: Option<String>,
 }
@@ -273,12 +275,11 @@ pub(crate) fn require_onchain(found: StoreMethods) -> Result<StoreMethods, Store
 /// The payment an invoice has received and the way it came: "onchain" or "lightning".
 pub(crate) fn pick_payment(
     methods: &[BtcPayPaymentMethod],
-) -> Option<(&'static str, &BtcPayPayment)> {
+) -> Option<(&'static str, &BtcPayPaymentMethod)> {
     let first = |wanted: fn(&str) -> bool| {
         methods
             .iter()
-            .filter(|m| wanted(&m.payment_method_id))
-            .find_map(|m| m.payments.first())
+            .find(|m| wanted(&m.payment_method_id) && !m.payments.is_empty())
     };
     first(is_onchain_method)
         .map(|p| ("onchain", p))
@@ -760,16 +761,6 @@ impl BtcPayClient {
             .await
             .map_err(|e| format!("Failed to parse invoice status: {}", e))?;
 
-        if invoice.status == "Expired" || invoice.status == "Invalid" {
-            return Ok(OnchainStatus {
-                invoice_status: invoice.status,
-                txid: None,
-                amount_sats: None,
-                is_settled: false,
-                paid_via: None,
-            });
-        }
-
         let pm_url = format!(
             "{}/api/v1/stores/{}/invoices/{}/payment-methods",
             self.base_url, self.store_id, invoice_id
@@ -784,13 +775,7 @@ impl BtcPayClient {
             .map_err(|e| format!("Failed to get payment methods: {}", e))?;
 
         if !pm_resp.status().is_success() {
-            return Ok(OnchainStatus {
-                invoice_status: invoice.status,
-                txid: None,
-                amount_sats: None,
-                is_settled: false,
-                paid_via: None,
-            });
+            return Ok(onchain_status_from(&invoice.status, None, &[]));
         }
 
         let methods: Vec<BtcPayPaymentMethod> = pm_resp
@@ -798,26 +783,75 @@ impl BtcPayClient {
             .await
             .map_err(|e| format!("Failed to parse payment methods: {}", e))?;
 
-        if let Some((via, payment)) = pick_payment(&methods) {
-            let btc_amount: f64 = payment.value.parse().unwrap_or(0.0);
-            let amount_sats = (btc_amount * 100_000_000.0).round() as i64;
+        let fee = invoice_fee_sats(&invoice.amount, &invoice.currency);
+        Ok(onchain_status_from(&invoice.status, fee, &methods))
+    }
+}
 
-            return Ok(OnchainStatus {
-                invoice_status: invoice.status.clone(),
-                txid: Some(payment_reference(via, &payment.id)),
-                amount_sats: Some(amount_sats),
-                is_settled: payment.status == "Settled" || invoice.status == "Settled",
-                paid_via: Some(via),
-            });
-        }
+fn coin_to_sats(amount: &str) -> i64 {
+    (amount.parse::<f64>().unwrap_or(0.0) * 100_000_000.0).round() as i64
+}
 
-        Ok(OnchainStatus {
-            invoice_status: invoice.status,
+/// The fee an invoice asks for, in sats. XBTPay stores price in whole sats (XBTSATS); a
+/// pre-fork store in BTC. Any other currency was never made by MoreInLaw.
+pub(crate) fn invoice_fee_sats(amount: &str, currency: &str) -> Option<i64> {
+    match currency {
+        "XBTSATS" | "SATS" => amount.parse().ok(),
+        "BTC" => amount.parse::<f64>().ok().map(|_| coin_to_sats(amount)),
+        _ => None,
+    }
+}
+
+/// Reads an invoice's payment state. MoreInLaw judges "paid" itself, from the payments
+/// against the fee: XBTPay settles one payment on its own even when short (F9: 2,000 of 3,000
+/// booked), and after a second payment adds a network fee to what it calls due (F12: a 1,000
+/// shortfall was asked as 11,000). So the client is only ever asked for the rest of the fee,
+/// and XBTPay's own invoice status is used only when the fee can't be read.
+pub(crate) fn onchain_status_from(
+    invoice_status: &str,
+    fee_sats: Option<i64>,
+    methods: &[BtcPayPaymentMethod],
+) -> OnchainStatus {
+    let Some((via, method)) = pick_payment(methods) else {
+        return OnchainStatus {
+            invoice_status: invoice_status.to_string(),
             txid: None,
             amount_sats: None,
             is_settled: false,
+            covered: false,
+            due_sats: None,
             paid_via: None,
-        })
+        };
+    };
+    // An Invalid payment (replaced or double-spent) is money that never arrived.
+    let valid: Vec<&BtcPayPayment> = method
+        .payments
+        .iter()
+        .filter(|p| p.status != "Invalid")
+        .collect();
+    let received: i64 = valid.iter().map(|p| coin_to_sats(&p.value)).sum();
+    let all_confirmed = !valid.is_empty() && valid.iter().all(|p| p.status == "Settled");
+    let (covered, due) = match fee_sats {
+        Some(fee) => (
+            invoice_status != "Invalid" && received >= fee,
+            (fee - received).max(0),
+        ),
+        None => (
+            matches!(invoice_status, "Processing" | "Settled"),
+            coin_to_sats(&method.due).max(0),
+        ),
+    };
+    OnchainStatus {
+        invoice_status: invoice_status.to_string(),
+        txid: Some(payment_reference(
+            via,
+            &valid.first().copied().unwrap_or(&method.payments[0]).id,
+        )),
+        amount_sats: Some(received),
+        is_settled: covered && (all_confirmed || invoice_status == "Settled"),
+        covered,
+        due_sats: Some(due),
+        paid_via: Some(via),
     }
 }
 
@@ -828,6 +862,10 @@ pub struct OnchainStatus {
     pub txid: Option<String>,
     pub amount_sats: Option<i64>,
     pub is_settled: bool,
+    /// The whole fee has arrived (confirmed or not); false while a payment is short of it.
+    pub covered: bool,
+    /// What is left of the fee; never XBTPay's own due, which can include its network fee.
+    pub due_sats: Option<i64>,
     /// "onchain" or "lightning" once a payment is in hand.
     pub paid_via: Option<&'static str>,
 }
@@ -1699,7 +1737,7 @@ mod xbtpay_tests {
                     "destination": m.get("destination").cloned().unwrap_or("".into()),
                     "activated": true,
                     "totalPaid": "0",
-                    "due": "0",
+                    "due": m.get("due").cloned().unwrap_or("0".into()),
                     "payments": m.get("payments").cloned().unwrap_or(serde_json::json!([])),
                 })
             })
@@ -1911,9 +1949,9 @@ mod xbtpay_tests {
                 {"id": "ab12-cd34", "value": "0.00001000", "status": "Settled"}
             ]}
         ]));
-        let (via, payment) = pick_payment(&methods).unwrap();
+        let (via, method) = pick_payment(&methods).unwrap();
         assert_eq!(via, "lightning");
-        assert_eq!(payment_reference(via, &payment.id), "ab12-cd34");
+        assert_eq!(payment_reference(via, &method.payments[0].id), "ab12-cd34");
     }
 
     #[test]
@@ -1926,9 +1964,9 @@ mod xbtpay_tests {
                 {"id": "txid-0", "value": "0.00000600", "status": "Processing"}
             ]}
         ]));
-        let (via, payment) = pick_payment(&methods).unwrap();
+        let (via, method) = pick_payment(&methods).unwrap();
         assert_eq!(via, "onchain");
-        assert_eq!(payment_reference(via, &payment.id), "txid");
+        assert_eq!(payment_reference(via, &method.payments[0].id), "txid");
     }
 
     #[test]
@@ -1938,5 +1976,197 @@ mod xbtpay_tests {
             {"paymentMethodId": "XBT-LN", "destination": "lnxbt1invoice"}
         ]));
         assert!(pick_payment(&methods).is_none());
+    }
+
+    fn chain_payments(due: &str, values: &[(&str, &str)]) -> Vec<BtcPayPaymentMethod> {
+        let payments: Vec<serde_json::Value> = values
+            .iter()
+            .enumerate()
+            .map(|(i, (value, status))| {
+                serde_json::json!({"id": format!("tx{}-0", i), "value": value, "status": status})
+            })
+            .collect();
+        invoice_methods(serde_json::json!([
+            {"paymentMethodId": "XBT-CHAIN", "destination": "xbt1qaddress", "due": due, "payments": payments}
+        ]))
+    }
+
+    const FEE: Option<i64> = Some(3_000);
+
+    #[test]
+    fn partial_payment_confirmed_is_not_settled() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments("0.00001000", &[("0.00002000", "Settled")]),
+        );
+        assert!(!s.is_settled);
+        assert!(!s.covered);
+        assert_eq!(s.amount_sats, Some(2_000));
+        assert_eq!(s.due_sats, Some(1_000));
+        assert_eq!(s.txid.as_deref(), Some("tx0"));
+    }
+
+    // F12: XBTPay adds a network fee once a client pays in two goes, so its own "due" asked
+    // 11,000 for a 1,000 shortfall. The remainder of the fee is all MoreInLaw asks for.
+    #[test]
+    fn shortfall_ignores_the_network_fee_xbtpay_adds() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments("0.00011000", &[("0.00002000", "Settled")]),
+        );
+        assert_eq!(s.due_sats, Some(1_000));
+    }
+
+    #[test]
+    fn top_up_to_the_fee_is_covered_though_xbtpay_still_wants_its_network_fee() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments(
+                "0.00010000",
+                &[("0.00002000", "Settled"), ("0.00001000", "Processing")],
+            ),
+        );
+        assert!(s.covered);
+        assert!(!s.is_settled);
+        assert_eq!(s.amount_sats, Some(3_000));
+        assert_eq!(s.due_sats, Some(0));
+    }
+
+    #[test]
+    fn covered_payments_settle_once_every_one_is_confirmed() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments(
+                "0.00010000",
+                &[("0.00002000", "Settled"), ("0.00001000", "Settled")],
+            ),
+        );
+        assert!(s.covered);
+        assert!(s.is_settled);
+    }
+
+    #[test]
+    fn full_payment_unconfirmed_is_covered_not_settled() {
+        let s = onchain_status_from(
+            "Processing",
+            FEE,
+            &chain_payments("0", &[("0.00003000", "Processing")]),
+        );
+        assert!(s.covered);
+        assert!(!s.is_settled);
+        assert_eq!(s.paid_via, Some("onchain"));
+    }
+
+    #[test]
+    fn full_payment_confirmed_is_settled() {
+        let s = onchain_status_from(
+            "Settled",
+            FEE,
+            &chain_payments("0", &[("0.00003000", "Settled")]),
+        );
+        assert!(s.covered);
+        assert!(s.is_settled);
+        assert_eq!(s.amount_sats, Some(3_000));
+    }
+
+    #[test]
+    fn overpayment_is_covered_with_the_full_amount() {
+        let s = onchain_status_from(
+            "Settled",
+            FEE,
+            &chain_payments("0", &[("0.00004000", "Settled")]),
+        );
+        assert_eq!(s.amount_sats, Some(4_000));
+        assert_eq!(s.due_sats, Some(0));
+        assert!(s.is_settled);
+    }
+
+    // XBTPay expires an invoice it still counts as short (its network fee), after MoreInLaw
+    // has booked it; the booking's own expiry decides lateness, not XBTPay's.
+    #[test]
+    fn covered_payment_stays_covered_when_xbtpay_expires_the_invoice() {
+        let s = onchain_status_from(
+            "Expired",
+            FEE,
+            &chain_payments("0.00010000", &[("0.00003000", "Settled")]),
+        );
+        assert!(s.covered);
+        assert!(s.is_settled);
+    }
+
+    #[test]
+    fn expired_part_paid_reports_amount() {
+        let s = onchain_status_from(
+            "Expired",
+            FEE,
+            &chain_payments("0.00001000", &[("0.00002000", "Settled")]),
+        );
+        assert_eq!(s.amount_sats, Some(2_000));
+        assert!(!s.covered);
+        assert!(!s.is_settled);
+    }
+
+    #[test]
+    fn invalid_payments_count_for_nothing() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments(
+                "0.00001000",
+                &[("0.00003000", "Invalid"), ("0.00002000", "Settled")],
+            ),
+        );
+        assert_eq!(s.amount_sats, Some(2_000));
+        assert!(!s.covered);
+        assert_eq!(s.due_sats, Some(1_000));
+    }
+
+    #[test]
+    fn an_invalid_invoice_is_never_covered() {
+        let s = onchain_status_from(
+            "Invalid",
+            FEE,
+            &chain_payments("0", &[("0.00003000", "Settled")]),
+        );
+        assert!(!s.covered);
+        assert!(!s.is_settled);
+    }
+
+    #[test]
+    fn unknown_fee_falls_back_to_xbtpay_status() {
+        let s = onchain_status_from(
+            "Processing",
+            None,
+            &chain_payments("0", &[("0.00003000", "Processing")]),
+        );
+        assert!(s.covered);
+        let s = onchain_status_from(
+            "New",
+            None,
+            &chain_payments("0.00001000", &[("0.00002000", "Settled")]),
+        );
+        assert!(!s.covered);
+        assert_eq!(s.due_sats, Some(1_000));
+    }
+
+    #[test]
+    fn invoice_fee_reads_whole_sats_or_btc() {
+        assert_eq!(invoice_fee_sats("3000", "XBTSATS"), Some(3_000));
+        assert_eq!(invoice_fee_sats("3000", "SATS"), Some(3_000));
+        assert_eq!(invoice_fee_sats("0.00003000", "BTC"), Some(3_000));
+        assert_eq!(invoice_fee_sats("3000", "USD"), None);
+        assert_eq!(invoice_fee_sats("abc", "XBTSATS"), None);
+    }
+
+    #[test]
+    fn no_payment_reports_nothing() {
+        let s = onchain_status_from("New", FEE, &chain_payments("0.00003000", &[]));
+        assert_eq!(s.amount_sats, None);
+        assert_eq!(s.txid, None);
+        assert!(!s.covered);
     }
 }

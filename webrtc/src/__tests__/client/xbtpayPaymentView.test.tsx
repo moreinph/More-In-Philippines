@@ -104,6 +104,23 @@ describe("XbtpayPaymentView", () => {
   });
 });
 
+describe("XbtpayPaymentView after a part payment", () => {
+  it("shows what is still to pay and asks for it at the same address", () => {
+    render(
+      <ThemeProvider theme={lightTheme}>
+        <XbtpayPaymentView
+          invoice={{ ...INVOICE, amountSats: 20000, amountBtc: "0.00020000" }}
+          underpaid={{ receivedSats: 30000, dueSats: 20000 }}
+        />
+      </ThemeProvider>,
+    );
+    expect(screen.getByText("Still to pay")).toBeInTheDocument();
+    expect(screen.queryByText("You pay")).not.toBeInTheDocument();
+    expect(screen.getByText(/We received 30,000 sats, short of the fee\. Send the remaining 20,000 sats to the same address to book\./)).toBeInTheDocument();
+    expect(screen.getByText(/Send exactly 20,000 sats/)).toBeInTheDocument();
+  });
+});
+
 describe("XbtpayPaymentView on a phone", () => {
   it("puts the amount above the QR code", () => {
     view(INVOICE, true);
@@ -319,6 +336,43 @@ describe("XBTPay payment through the modal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() => expect(onPaymentSuccess).toHaveBeenCalledTimes(1));
     expect(onPaymentSuccess).toHaveBeenCalledWith({ amountSats: 50000, paidVia: "onchain", confirming: true });
+  });
+
+  const SHORT = {
+    status: "underpaid", paid: false, txid: null, paid_via: "onchain",
+    amount_received_sats: 30000, amount_due_sats: 20000,
+    bip21: "bitcoin:xbt1qlawyeraddress?amount=0.00020000",
+    qr_svg: '<svg data-testid="due-qr"><rect/></svg>',
+  };
+
+  it("neither books nor shows booked when the payment is short of the fee", async () => {
+    await startPayment();
+    status = { ...status, ...SHORT };
+    await poll();
+    expect(await screen.findByText("Still to pay")).toBeInTheDocument();
+    expect(screen.getByTestId("due-qr")).toBeInTheDocument();
+    expect(screen.queryByText("You're booked.")).not.toBeInTheDocument();
+    expect(mockApiPost).not.toHaveBeenCalledWith("/db_api/add_booked_slot", expect.anything());
+  });
+
+  it("books once the rest of the fee arrives", async () => {
+    await startPayment();
+    status = { ...status, ...SHORT };
+    await poll();
+    await screen.findByText("Still to pay");
+    status = { ...status, status: "confirming", txid: "abc123", amount_received_sats: 50000, bip21: null, qr_svg: null };
+    await poll();
+    expect(await screen.findByText("You're booked.")).toBeInTheDocument();
+    expect(screen.getByText("50,000 sats")).toBeInTheDocument();
+    expect(mockApiPost).toHaveBeenCalledWith("/db_api/add_booked_slot", expect.objectContaining({ onchain_payment_id: XBTPAY_INVOICE.id }));
+  });
+
+  it("says how much arrived when a part-paid invoice expires", async () => {
+    await startPayment();
+    status = { ...status, status: "expired", expired: true, amount_received_sats: 30000 };
+    await poll();
+    await waitFor(() => expect(screen.getByText(/This invoice expired\. 30,000 sats reached the lawyer's XBTPay store; contact the lawyer about them\./)).toBeInTheDocument());
+    expect(mockApiPost).not.toHaveBeenCalledWith("/db_api/add_booked_slot", expect.anything());
   });
 
   it("shows the expired state when the invoice lapses unpaid", async () => {
