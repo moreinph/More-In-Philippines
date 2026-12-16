@@ -94,6 +94,10 @@ export interface ChatLineDiag {
   /** Peer messages that arrived on another 1:1 group since the current one was set. */
   strayMessages: number;
   lastStrayGroupId: string | null;
+  /** Invites from this peer dropped for being older than the stale window. On a
+   * line stuck waiting for an invite, nonzero means a device clock is off: the
+   * invites arrive, they just look too old. */
+  staleInvites: number;
 }
 
 export interface ChatStageDetail {
@@ -122,6 +126,7 @@ const blank = (peerPubkeyHex: string, now: number): ChatLineDiag => ({
   groupChosenBy: null,
   strayMessages: 0,
   lastStrayGroupId: null,
+  staleInvites: 0,
 });
 
 const lineFor = (peerPubkeyHex: string, now: number): ChatLineDiag => {
@@ -228,6 +233,42 @@ export function recordChatStrayMessage(peerPubkeyHex: string, groupId: string): 
   } catch {
     // Diagnostics must never break chat.
   }
+}
+
+/** Relays keep invites from earlier calls, and those are dropped as too old every
+ * time two returning participants meet: normal, and days old. A fresh invite only
+ * looks a few minutes old when one device's clock is off by that much, so only
+ * those count. Skew beyond this shows in the server's clock check instead. */
+export const STALE_INVITE_COUNT_MAX_AGE_S = 30 * 60;
+
+/** Records an invite from this peer dropped as too old, if it is young enough to
+ * mean a clock is off rather than a replay from an earlier call. */
+export function recordChatStaleInvite(peerPubkeyHex: string, ageS: number): void {
+  try {
+    if (!peerPubkeyHex || !(ageS <= STALE_INVITE_COUNT_MAX_AGE_S)) return;
+    lineFor(peerPubkeyHex, Date.now()).staleInvites += 1;
+  } catch {
+    // Diagnostics must never break chat.
+  }
+}
+
+export type ChatSignerState = "ok" | "refused" | "missing" | "-";
+export type ChatRelaysState = "ok" | "degraded" | "-";
+export interface ChatRoomState {
+  signer: ChatSignerState;
+  relays: ChatRelaysState;
+}
+
+let roomState: ChatRoomState = { signer: "-", relays: "-" };
+
+/** What the room chat knows about the whole chat rather than one line, kept here
+ * so the call's chat report can read it without reaching into the Chat component. */
+export function recordChatRoomState(state: ChatRoomState): void {
+  roomState = { ...state };
+}
+
+export function getChatRoomState(): ChatRoomState {
+  return { ...roomState };
 }
 
 /** Forgets a line — called when it closes, so a rejoin starts its clock over. */

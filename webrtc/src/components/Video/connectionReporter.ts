@@ -44,13 +44,27 @@ export interface ConnReport extends ConnSnapshot {
   turn: TurnState;
   v: 1;
   trigger: ConnTrigger;
-  browser: { name: string; major: number | null };
+  browser: { name: string; major: number | null; device: DeviceType };
 }
+
+export type DeviceType = "phone" | "tablet" | "desktop";
 
 const majorOf = (ua: string, re: RegExp): number | null => {
   const m = re.exec(ua);
   return m ? Number(m[1]) : null;
 };
+
+/** iPadOS reports itself as a Mac, so a Mac with a touch screen is an iPad; no real Mac has one.
+ *  Android tablets drop the `Mobile` token that Android phones carry. */
+export function detectDevice(
+  ua: string = typeof navigator !== "undefined" ? navigator.userAgent : "",
+  maxTouchPoints: number = typeof navigator !== "undefined" ? navigator.maxTouchPoints ?? 0 : 0,
+): DeviceType {
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && maxTouchPoints > 1)) return "tablet";
+  if (/iPhone|iPod/.test(ua)) return "phone";
+  if (/Android/.test(ua)) return /Mobile/.test(ua) ? "phone" : "tablet";
+  return "desktop";
+}
 
 /** Name and major version only. Order matters: in-app browsers and iOS wrappers also carry
  *  the Safari or Chrome tokens of the engine underneath. */
@@ -123,7 +137,7 @@ export function createConnectionReporter(
   const periodicMs = opts.periodicMs ?? 300_000;
   const minGapMs = opts.minGapMs ?? 10_000;
   const now = opts.now ?? Date.now;
-  const browser = detectBrowserVersion();
+  const browser = { ...detectBrowserVersion(), device: detectDevice() };
   let sentSig: string | null = null;
   let candidateSig: string | null = null;
   let candidateTicks = 0;

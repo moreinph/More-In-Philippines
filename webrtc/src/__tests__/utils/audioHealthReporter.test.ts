@@ -42,14 +42,15 @@ describe("audioHealthReporter", () => {
     r.stop();
   });
 
-  it("report carries no addresses and peer ids are cut to 8 chars", () => {
+  it("report carries no addresses and keeps trailing 8 chars so same-room peers do not collide", () => {
     const { sent, r } = setup();
-    r.onAudioSample(sample());
+    r.onAudioSample(sample({ peerId: "22-1733050000000-0f8fad5b-41f79ca6" }));
+    r.onAudioSample(sample({ peerId: "22-1733050000000-0f8fad5b-aba341ae" }));
     r.flush("leave");
     const json = JSON.stringify(sent[0]);
-    expect((sent[0].peers as { p: string }[])[0].p).toBe("peer-123");
+    expect((sent[0].peers as { p: string }[]).map((p) => p.p)).toEqual(["41f79ca6", "aba341ae"]);
     expect(json).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
-    expect(json).not.toContain("peer-1234567890abcdef");
+    expect(json).not.toContain("22-1733050000000");
     r.stop();
   });
 
