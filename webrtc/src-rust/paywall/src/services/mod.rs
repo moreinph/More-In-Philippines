@@ -3,7 +3,6 @@ pub mod bridge;
 pub mod bridge_watcher;
 pub mod btcpay;
 pub mod electrum;
-pub mod forwarder;
 pub mod invoice;
 pub mod ln_node;
 pub mod nip57;

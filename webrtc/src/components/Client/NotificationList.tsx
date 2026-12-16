@@ -55,6 +55,7 @@ const NOTIFICATION_ICON: Record<NotificationType, SvgIconComponent> = {
   probono_requested: AssignmentIndOutlinedIcon,
   payment_received: PaymentsOutlinedIcon,
   room_knock: MeetingRoomOutlinedIcon,
+  room_paid_client: MeetingRoomOutlinedIcon,
   release_available: SystemUpdateAltOutlinedIcon,
   calendar_event_removed: EventBusyOutlinedIcon,
   calendar_write_paused: SyncProblemOutlinedIcon,

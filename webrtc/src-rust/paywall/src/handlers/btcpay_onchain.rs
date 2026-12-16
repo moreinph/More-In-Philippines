@@ -317,8 +317,6 @@ async fn check_static_payment(db: &Database, payment: &BtcPayOnchainPayment) -> 
         "message": message,
         "expires_at": payment.expires_at,
         "expired": expired,
-        "forward_error": null,
-        "forward_txid": null,
     }))
 }
 
@@ -961,8 +959,6 @@ pub async fn check_onchain_payment(
                     "message": if is_settled { "Payment confirmed!" } else { "Transaction detected, confirming..." },
                     "expires_at": payment.expires_at,
                     "expired": expired || status.invoice_status == "Expired",
-                    "forward_error": payment.forward_error,
-                    "forward_txid": payment.forward_txid,
                 }));
             }
 
@@ -986,8 +982,6 @@ pub async fn check_onchain_payment(
                 },
                 "expires_at": payment.expires_at,
                 "expired": expired,
-                "forward_error": payment.forward_error,
-                "forward_txid": payment.forward_txid,
             }))
         }
         Err(e) => {
@@ -1032,9 +1026,7 @@ pub async fn get_user_onchain_payments(
         SELECT id, lawyer_id, client_id,
                COALESCE(btcpay_invoice_id, '') AS btcpay_invoice_id, address, txid,
                amount_received_sats, platform_fee_sats, lawyer_amount_sats,
-               paid, forwarded, forward_txid, forward_error,
-               forward_attempts, last_forward_attempt,
-               created_at, paid_at, forwarded_at, expires_at, watch_status
+               paid, forwarded, created_at, paid_at, expires_at, watch_status
         FROM btcpay_onchain_payments
         WHERE lawyer_id = $1 AND client_id = $2
         ORDER BY created_at DESC
@@ -1083,8 +1075,6 @@ pub async fn get_user_onchain_payments(
                         "lawyer_amount_sats": p.lawyer_amount_sats,
                         "paid": p.paid,
                         "txid": p.txid,
-                        "forward_txid": p.forward_txid,
-                        "forward_error": p.forward_error,
                         "status": status,
                         "expired": expired,
                         "expires_at": p.expires_at,

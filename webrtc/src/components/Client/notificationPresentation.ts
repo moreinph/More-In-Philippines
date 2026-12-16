@@ -34,6 +34,7 @@ export const NOTIFICATION_TONE: Record<NotificationType, NotificationTone> = {
   refund_marked_paid: 'info',
   refund_seen: 'info',
   room_knock: 'warning',
+  room_paid_client: 'warning',
   lost_key_reported: 'warning',
   reschedule_requested: 'info',
   reschedule_accepted: 'info',

@@ -56,8 +56,6 @@ recovery words in its response, so whoever runs the call could spend the lawyer'
   the operator to send a new one from XBTPay's admin Users page. If XBTPay made the user but the
   paywall couldn't record it, the lawyer still gets the link, and the paywall log names the
   XBTPay user id; a second account from two tabs at once is logged the same way, to delete.
-- The platform's own `PLATFORM_WALLET` and `BTCPAY_*` settings are now optional. They only let
-  the paywall read old platform-custodial invoices; the forwarders that used them are retired.
 - Publish XBTPay only through an HTTPS reverse proxy; its database, indexer and gateway need
   no published ports (see its README).
 - Create lawyers' accounts by invitation, with open registration off, so strangers can't

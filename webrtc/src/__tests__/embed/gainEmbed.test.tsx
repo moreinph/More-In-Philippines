@@ -15,7 +15,7 @@ jest.mock("../../components/ProfileSettings/components/ProBonoCodeManager", () =
 
 const payment = (id: number, sats: number, status: string) => ({
   payment_id: id, address: "bc1q", amount_received_sats: sats + 100, platform_fee_sats: 100,
-  lawyer_amount_sats: sats, paid: true, txid: `tx${id}`, forward_txid: status === "forwarded" ? `fwd${id}` : null,
+  lawyer_amount_sats: sats, paid: true, txid: `tx${id}`,
   status, expired: false, expires_at: "2026-11-01T00:00:00Z",
 });
 
@@ -39,6 +39,8 @@ describe("Gain tab in the embed", () => {
     expect(await within(log).findByText("21,000 sats")).toBeInTheDocument();
     expect(within(log).getByText("4,500 sats")).toBeInTheDocument();
     expect(within(log).getByText("forwarded")).toBeInTheDocument();
+    expect(within(log).getByText("tx1")).toBeInTheDocument();
+    expect(within(log).queryByText(/fwd/)).not.toBeInTheDocument();
     expect(screen.queryByText(/total earn/i)).not.toBeInTheDocument();
   });
 

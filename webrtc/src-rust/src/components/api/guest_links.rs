@@ -1,6 +1,7 @@
 //! Lets a lawyer share one link into their video room that anyone can open, no sign-up needed. Each
 //! guest knocks and is admitted by the lawyer, can rejoin within 15 minutes after a reload, and is
-//! signed out on leaving. Fails as "This link has expired" or "no longer works".
+//! signed out on leaving. Fails as "This link has expired" or "no longer works", or, while a client
+//! who paid is booked in the room, as "This consultation is private to the client who booked it".
 //! This runs when a lawyer makes, lists or cancels the link, or a guest opens it, pings or leaves.
 
 use actix_web::{web, HttpResponse};
@@ -11,6 +12,7 @@ use sqlx::{PgPool, Row};
 use tracing::{error, info};
 
 use crate::components::authentication::global_auth::{create_jwt, verify_challenge};
+use crate::components::authentication::room_auth::current_paid_booking;
 use crate::components::enums::auth::TokenType;
 use crate::components::errors::ApiError;
 use crate::components::services::guest_link::{
@@ -61,6 +63,18 @@ pub async fn create_guest_link(
 ) -> Result<HttpResponse, ApiError> {
     let hours = link_lifetime_hours(body.expires_in_hours)
         .ok_or_else(|| ApiError::BadRequest("expires_in_hours must be 1, 24 or 168".into()))?;
+    // A paid consultation holds only its client and the lawyer. A link made earlier stops
+    // working too: its guest is refused at the door by `room_access`.
+    if current_paid_booking(pool.get_ref(), claims.user_id)
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::ConflictWithCode(
+            "This consultation is private to the client who booked it. Guest links are off until it ends."
+                .into(),
+            "PAID_SESSION_PRIVATE",
+        ));
+    }
     let token = new_token();
     let row = sqlx::query(
         "INSERT INTO room_guest_links (room_id, token_hash, created_by, expires_at)

@@ -446,4 +446,4 @@ START: How does the lawyer want to receive funds?
 
 
 
-*Cross-references: [WALLET_PAYMENT_SETUP.md](WALLET_PAYMENT_SETUP.md) (the wired end-to-end flow), [ONCHAIN_PAYMENT_METHODS_COMPARISON.md](ONCHAIN_PAYMENT_METHODS_COMPARISON.md) (on-chain sibling), `PAYMENT_FUND_FLOW.md` (custody analysis), `../historical_docs/SPLIT_PAYMENT_FLOW.md` (original non-custodial LNURL sketch — now obsolete for the fee split), `src/components/ProfileSettings/components/Wallet.tsx` (where the lawyer sets their lightningURL). Live code: `src-rust/paywall/src/handlers/invoice.rs` + `services/btcpay.rs`.*
+*Cross-references: [WALLET_PAYMENT_SETUP.md](WALLET_PAYMENT_SETUP.md) (the wired end-to-end flow), [ONCHAIN_PAYMENT_METHODS_COMPARISON.md](ONCHAIN_PAYMENT_METHODS_COMPARISON.md) (on-chain sibling), `../historical_docs/PAYMENT_FUND_FLOW.md` (custody analysis), `../historical_docs/SPLIT_PAYMENT_FLOW.md` (original non-custodial LNURL sketch — now obsolete for the fee split), `src/components/ProfileSettings/components/Wallet.tsx` (where the lawyer sets their lightningURL). Live code: `src-rust/paywall/src/handlers/invoice.rs` + `services/btcpay.rs`.*

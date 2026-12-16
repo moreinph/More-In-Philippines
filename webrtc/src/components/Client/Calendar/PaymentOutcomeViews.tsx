@@ -3,7 +3,7 @@
 // note while the network confirms it, then the same screen without the note once it is paid. When it fails the client pays but
 // sees no confirmation. This runs when the user's payment is detected and again when it settles.
 import type { ReactNode } from "react";
-import { Box, Typography, Button, Alert } from "@mui/material";
+import { Box, Typography, Button } from "@mui/material";
 import { alpha, keyframes } from "@mui/material/styles";
 import CheckIcon from "@mui/icons-material/Check";
 import { monoSx, Notice } from "./paymentScreenParts";
@@ -13,13 +13,6 @@ const paidPulse = (colour: string) => keyframes`
   70% { box-shadow: 0 0 0 16px rgba(0,0,0,0); }
   100% { box-shadow: 0 0 0 0 rgba(0,0,0,0); }
 `;
-
-const forwardDelayed = (
-  <Alert severity="warning" sx={{ textAlign: "left" }}>
-    Your payment is confirmed, but forwarding it to the lawyer is delayed.
-    This is retried automatically — no action needed from you.
-  </Alert>
-);
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -36,9 +29,9 @@ const rowSx = { py: 1.75, borderBottom: 1, borderColor: "divider" } as const;
  * `confirming`: an on-chain payment sent but not yet in a block. The booking already stands
  * (the server confirms it on sight), so it reads as booked; the note says what is still pending,
  * without a block count, since each lawyer's store sets that. */
-export function PaymentPaidView({ when, amountSats, paidVia, reference, forwardError, onDone, confirming = false }: {
+export function PaymentPaidView({ when, amountSats, paidVia, reference, onDone, confirming = false }: {
   when: string; amountSats: number | null; paidVia: "onchain" | "lightning" | "bolt12" | "bridge" | null; reference: string | null;
-  forwardError: string | null; onDone: () => void; confirming?: boolean;
+  onDone: () => void; confirming?: boolean;
 }) {
   const lightning = paidVia === "lightning";
   return (
@@ -99,7 +92,6 @@ export function PaymentPaidView({ when, amountSats, paidVia, reference, forwardE
         )}
       </Box>
 
-      {forwardError && forwardDelayed}
       <Button variant="contained" onClick={onDone} sx={{ width: "100%", maxWidth: 560, minHeight: 48 }}>Done</Button>
     </Box>
   );

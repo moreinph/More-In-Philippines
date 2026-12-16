@@ -1,7 +1,7 @@
 // The client's Lightning payment step: a payment is final once proven, so the only manual proof
 // left is the preimage, and a lawyer who cannot be paid says so instead of offering a screenshot.
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import LightningPaymentModal, { type LightningInvoiceResponse } from "../../components/Client/Calendar/LightningPaymentModal";
 import { paywallFetch } from "../../components/Utils/paywallClient";
@@ -48,6 +48,24 @@ describe("LightningPaymentModal", () => {
     const { onError } = renderModal();
 
     await waitFor(() => expect(onError).toHaveBeenCalledWith("This lawyer hasn't set up Lightning payments yet."));
+  });
+
+  it("stops polling and says why when the invoice came from the retired platform wallet", async () => {
+    jest.useFakeTimers();
+    try {
+      const reason = "This invoice was made by a payment system MoreInLaw no longer runs. Please start a new booking.";
+      mockedPaywall.mockResolvedValue(answer(false, { error: reason, code: "LEGACY_INVOICE_UNSUPPORTED", details: {} }));
+      const { onError, onPaid } = renderModal({ resumeInvoice: { invoice: invoice() } });
+
+      await act(async () => { jest.advanceTimersByTime(4000); });
+      await waitFor(() => expect(onError).toHaveBeenCalledWith(reason));
+      await act(async () => { jest.advanceTimersByTime(12000); });
+
+      expect(mockedPaywall).toHaveBeenCalledTimes(1);
+      expect(onPaid).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("asks for the preimage and offers no screenshot upload", async () => {
