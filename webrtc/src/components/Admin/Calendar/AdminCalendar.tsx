@@ -1003,6 +1003,23 @@ const AdminCalendarShell: React.FC<{
     </Button>
   );
 
+  // My Calendar's connect button sits beside "+ New event", wherever that button is shown.
+  const calendarsButton = scope === "mine" && (
+    <Button
+      variant="outlined"
+      onClick={() => setCalendarsOpen(true)}
+      sx={{ textTransform: "none", minHeight: 44, px: 2.5, width: { xs: "100%", sm: "auto" } }}
+    >
+      Connected calendars
+    </Button>
+  );
+  const actions = scope === "mine" ? (
+    <Box sx={{ display: "flex", gap: 1, flexDirection: { xs: "column", sm: "row" } }}>
+      {calendarsButton}
+      {createButton}
+    </Box>
+  ) : createButton;
+
   const lawyerPicker = scope === "lawyers" && (
     <TextField
       select
@@ -1037,7 +1054,7 @@ const AdminCalendarShell: React.FC<{
         title={title}
         eyebrow="Schedule"
         inline={false}
-        right={isMobile ? undefined : createButton || lawyerPicker || undefined}
+        right={isMobile ? undefined : actions || lawyerPicker || undefined}
       />
 
       {scopes.length > 1 && (
@@ -1149,16 +1166,6 @@ const AdminCalendarShell: React.FC<{
             </Box>
           ))}
         </Box>
-        {scope === "mine" && (
-          <Button
-            size="small"
-            variant="outlined"
-            onClick={() => setCalendarsOpen(true)}
-            sx={{ textTransform: "none", fontSize: "0.75rem", minHeight: 32 }}
-          >
-            Connected calendars
-          </Button>
-        )}
         <Typography sx={{ fontSize: "0.66rem", color: "text.secondary" }}>
           {`${visibleCount} item${visibleCount === 1 ? "" : "s"} this ${active.period}, scoped to ${config.label}.`}
         </Typography>
@@ -1183,14 +1190,14 @@ const AdminCalendarShell: React.FC<{
         onChange={() => setCalendarsVersion((n) => n + 1)}
       />
 
-      {isMobile && (createButton || lawyerPicker) && (
+      {isMobile && (actions || lawyerPicker) && (
         <Box
           sx={{
             position: "sticky", bottom: 0, mt: 1.5, mx: -2, px: 2, py: 1.5,
             bgcolor: "background.default", borderTop: "1px solid", borderColor: "divider",
           }}
         >
-          {createButton || lawyerPicker}
+          {actions || lawyerPicker}
         </Box>
       )}
     </Box>
