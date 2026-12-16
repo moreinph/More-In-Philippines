@@ -177,7 +177,6 @@ export type PaymentStep =
 	address: string;
 	qr_svg: string;
 	message: string;
-	platform_fee_percentage: number;
 	expires_at: string;
 }*/
 
@@ -311,7 +310,6 @@ export default function PaymentModal({
 	const [onchainStatus, setOnchainStatus] = useState<'waiting' | 'confirming' | 'settled'>('waiting');
 	const [onchainTxid, setOnchainTxid] = useState<string | null>(null);
 	const [onchainAmountSats, setOnchainAmountSats] = useState<number | null>(null);
-	const [onchainForwardError, setOnchainForwardError] = useState<string | null>(null);
 	// Guards the one-time 0-conf booking + lawyer DM so repeated polls don't duplicate it.
 	const onchainBookedRef = useRef(false);
 	// Static-address mode: what to show while waiting, and what the booking must carry. The
@@ -444,7 +442,7 @@ export default function PaymentModal({
         paymentStartedRef.current = true;   // a real payment exists → never release the hold
         if (resume.method === "onchain") {
             setIsProBono(false); setIsOnchain(true);
-            setOnchainTxid(null); setOnchainAmountSats(null); setOnchainForwardError(null);
+            setOnchainTxid(null); setOnchainAmountSats(null);
             setOnchainStatus("waiting"); setStep("onchain-wait");
             setXbtpayInvoice(resume.xbtpayInvoice ?? null);
             setBolt12Invoice(resume.bolt12Invoice ?? null);
@@ -662,7 +660,6 @@ export default function PaymentModal({
         setOnchainStatus('waiting');
         setOnchainTxid(null);
         setOnchainAmountSats(null);
-        setOnchainForwardError(null);
         onchainBookedRef.current = false;
         setOnchainStatic(null);
         setXbtpayInvoice(null);
@@ -778,8 +775,7 @@ export default function PaymentModal({
         onchainPollRef.current = setInterval(async () => {
         try {
             const r = await paywallFetch(`/check-onchain-payment?payment_id=${paymentId}`);
-            const s: OnchainStatusResponse & { forward_error?: string } = await r.json();
-            if (typeof s.forward_error === 'string') setOnchainForwardError(s.forward_error);
+            const s: OnchainStatusResponse = await r.json();
             if (s.mode === 'static') {
                 onchainStaticRef.current = true;
                 onchainPaymentIdRef.current = paymentId;
@@ -852,7 +848,7 @@ export default function PaymentModal({
     const startOnchainNewTab = async () => {
     setStep('onchain-wait'); setErrorMessage("");
     setOnchainStatus('waiting'); setOnchainTxid(null); setOnchainAmountSats(null);
-    setOnchainForwardError(null); onchainBookedRef.current = false;
+    onchainBookedRef.current = false;
     setOnchainPaidVia(null); setXbtpayInvoice(null); setBolt12Invoice(null); setBolt12Expired(false);
     setBridgeInvoice(null); setBridgeState('waiting');
     if (onchainMethod === 'bridge') bridgeWindowEndRef.current = Date.now() + BRIDGE_WINDOW_MS;
@@ -1447,14 +1443,14 @@ export default function PaymentModal({
                     confirming
                     when={[bookingWhen, bookingTime].filter(Boolean).join(" · ")}
                     amountSats={onchainAmountSats} paidVia={onchainPaidVia} reference={onchainTxid}
-                    forwardError={onchainForwardError} onDone={finishOnchain}
+                    onDone={finishOnchain}
                 />
                 )}
                 {onchainStatus === "settled" && (
                 <PaymentPaidView
                     when={[bookingWhen, bookingTime].filter(Boolean).join(" · ")}
                     amountSats={onchainAmountSats} paidVia={onchainPaidVia} reference={onchainTxid}
-                    forwardError={onchainForwardError} onDone={finishOnchain}
+                    onDone={finishOnchain}
                 />
                 )}
 

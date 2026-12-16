@@ -1,5 +1,7 @@
 # MoreInLaw - Online Payment Fund Flow — Technical Reference
 
+> **⚠️ SUPERSEDED (December 2026):** this describes the platform-custodial path and its 10% fee. Both were removed: every payment now goes straight to the lawyer's own store or wallet.
+
 **Prepared for:** Tax Advisor / Legal Counsel  
 **Purpose:** Accurate technical description of how client payments flow through the MoreInLaw - Online platform, where funds are held, and the platform's role at each step.  
 **Scope:** Lightning Network payments and on-chain Bitcoin payments.

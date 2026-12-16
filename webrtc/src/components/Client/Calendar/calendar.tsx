@@ -100,7 +100,6 @@ interface ChatMessage {
 
 interface OnchainPaymentSuccessData {
   incoming_txid: string;
-  forward_txid: string | null;
   amount_sats: number;
   confirmations: number;
 }
@@ -1789,14 +1788,10 @@ export default function Calendar() {
           // The lawyer hears about the booking from the server's booking_created notification;
           // this only tells the client where their payment stands.
           onPaymentSuccess={async (paymentData?: OnchainPaymentSuccessData) => {
-            if (paymentData?.forward_txid) {
-              showAlert(
-                `Payment successful! Your lawyer will receive ${paymentData.amount_sats?.toLocaleString() ?? "the"} sats.`,
-                "success"
-              );
-            } else {
-              showAlert("Payment received. Forwarding it to your lawyer is still processing.", "info");
-            }
+            showAlert(
+              `Payment received. ${paymentData?.amount_sats?.toLocaleString() ?? "The"} sats went straight to your lawyer.`,
+              "success"
+            );
           }}
           onOpenChat={() => setChatOpen(true)}
         />

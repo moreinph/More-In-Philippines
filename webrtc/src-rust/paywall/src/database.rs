@@ -22,36 +22,6 @@ impl Database {
         Ok(Self { pool })
     }
 
-    /// Records the platform's receiving wallet in the `platform_payment_config` singleton
-    /// (migration 075), so it is stored once rather than copied onto every invoice.
-    ///
-    /// `PLATFORM_WALLET` stays the source of truth: the row is reconciled to it on every start,
-    /// and only touched (and `updated_at` only moved) when the value actually differs.
-    ///
-    /// Never fatal. A database that has not had migration 075 yet has no such table, and a
-    /// missing bookkeeping row must not stop payments from being served -- the wallet is not
-    /// read back anywhere -- so a failure is logged and startup continues.
-    pub async fn record_platform_wallet(&self, platform_wallet: &str) {
-        let result = sqlx::query(
-            "INSERT INTO platform_payment_config (id, platform_wallet)
-             VALUES (1, $1)
-             ON CONFLICT (id) DO UPDATE
-                SET platform_wallet = EXCLUDED.platform_wallet, updated_at = CURRENT_TIMESTAMP
-              WHERE platform_payment_config.platform_wallet IS DISTINCT FROM EXCLUDED.platform_wallet",
-        )
-        .bind(platform_wallet)
-        .execute(&self.pool)
-        .await;
-
-        if let Err(e) = result {
-            tracing::warn!(
-                error = ?e,
-                "could not record the platform wallet in platform_payment_config \
-                 (has migration 075 been applied?); continuing"
-            );
-        }
-    }
-
     async fn create_tables(pool: &Pool<Postgres>) -> Result<(), AppError> {
         Self::create_invoices_table(pool).await?;
         Self::create_probono_codes_table(pool).await?;
@@ -106,54 +76,6 @@ impl Database {
                         ALTER COLUMN forwarded_at TYPE timestamptz USING forwarded_at AT TIME ZONE 'UTC';
                 END IF;
             END $$;
-            "#,
-        )
-        .await?;
-
-        // Lightning-forward retry columns. The CREATE TABLE IF NOT EXISTS above
-        // won't add columns to a pre-existing table, so add them idempotently.
-        // Mirrors the on-chain btcpay_onchain_payments retry fields
-        // (forward_attempts + last_forward_attempt) created in
-        // services::btcpay::init_btcpay_onchain_table.
-        setup_query(
-            pool,
-            "adding forward_attempts column",
-            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS forward_attempts INTEGER DEFAULT 0",
-        )
-        .await?;
-        setup_query(
-            pool,
-            "adding last_forward_attempt column",
-            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS last_forward_attempt TIMESTAMPTZ",
-        )
-        .await?;
-        // Idempotent migration for a pre-existing table (mirrors
-        // db/migrations/archive/043_invoices_last_forward_attempt_utc.sql) so a running dev
-        // environment picks up the timestamptz conversion without a manual step.
-        setup_query(
-            pool,
-            "migrating invoices.last_forward_attempt to UTC",
-            r#"
-            DO $$
-            BEGIN
-                IF (SELECT data_type FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'invoices' AND column_name = 'last_forward_attempt')
-                   = 'timestamp without time zone' THEN
-                    ALTER TABLE invoices
-                        ALTER COLUMN last_forward_attempt TYPE timestamptz USING last_forward_attempt AT TIME ZONE 'UTC';
-                END IF;
-            END $$;
-            "#,
-        )
-        .await?;
-        // Partial index for the forwarder's hot query (analogous to idx_btcpay_forward_ready).
-        setup_query(
-            pool,
-            "creating idx_invoices_forward_ready index",
-            r#"
-            CREATE INDEX IF NOT EXISTS idx_invoices_forward_ready
-            ON invoices(paid, forwarded_to_lawyer)
-            WHERE forwarded_to_lawyer = FALSE
             "#,
         )
         .await?;

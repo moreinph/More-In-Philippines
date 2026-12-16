@@ -313,6 +313,43 @@ describe('useLawyerNotifications', () => {
     expect(result.current.items[0].detail).not.toMatch(/refund/i);
   });
 
+  it('tells the lawyer a client who paid is in their room', async () => {
+    respond([], [], [], [{
+      id: 62, notif_type: 'room_paid_client', title: 'Your client is in your room',
+      body: '{"client_name":"Ana","waiting":false}',
+      reference_id: 9, created_at: '2026-11-04T07:10:00Z', read_at: null,
+    }]);
+
+    const { result } = renderHook(() => useLawyerNotifications());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.items).toEqual([
+      expect.objectContaining({
+        id: 'notification-62', kind: 'room', title: 'Your client is in your room',
+        detail: 'Ana paid for this consultation and is in your room.', href: '/admin/dashboard',
+      }),
+    ]);
+  });
+
+  it('tells the lawyer a client who paid is waiting for the earlier call to end', async () => {
+    respond([], [], [], [{
+      id: 63, notif_type: 'room_paid_client', title: 'Your client is in your room',
+      body: '{"client_name":"Ana","waiting":true}',
+      reference_id: 9, created_at: '2026-11-04T07:10:00Z', read_at: null,
+    }]);
+
+    const { result } = renderHook(() => useLawyerNotifications());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.items).toEqual([
+      expect.objectContaining({
+        id: 'notification-63', kind: 'room', title: 'Your client is waiting to join',
+        detail: 'Ana paid for this consultation and joins when your current call ends.',
+        href: '/admin/dashboard',
+      }),
+    ]);
+  });
+
   describe('dismissing', () => {
     const unread = (id: number, notif_type = 'room_knock') => ({
       id, notif_type, title: 't', body: '{"client_name":"Ana"}',
