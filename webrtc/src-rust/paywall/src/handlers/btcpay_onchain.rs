@@ -17,8 +17,8 @@ use crate::services::btcpay::{
 use crate::services::electrum;
 use crate::services::onchain_watcher::{self, CreateRequestError, NewRequest, OnchainSettings};
 
-/// How long a static-address request stays payable. Matches the on-chain slot hold
-/// reserve_slot takes, so the request and the hold lapse together.
+/// How long a static-address request stays payable. The slot is held as long (hold_until), so
+/// the request and the hold lapse together.
 const STATIC_REQUEST_HOURS: i64 = 24;
 
 /// Sats as a BIP21 BTC amount, exactly ("49999" -> "0.00049999"). Integer arithmetic, so a
@@ -151,13 +151,15 @@ async fn generate_static_payment(
         .await;
         match existing {
             Ok(Some(r)) => {
+                let expires_at = r.get("expires_at");
+                onchain_watcher::hold_until(&db.pool, Some(slot_id), client_id, expires_at).await;
                 return static_payment_response(
                     r.get("id"),
                     &address,
                     r.get("expected_amount_sats"),
                     fee_sats,
-                    r.get("expires_at"),
-                )
+                    expires_at,
+                );
             }
             Ok(None) => {}
             Err(e) => {
@@ -211,7 +213,10 @@ async fn generate_static_payment(
     .await;
 
     match created {
-        Ok(c) => static_payment_response(c.id, &address, c.amount_sats, fee_sats, expires_at),
+        Ok(c) => {
+            onchain_watcher::hold_until(&db.pool, slot_id, client_id, expires_at).await;
+            static_payment_response(c.id, &address, c.amount_sats, fee_sats, expires_at)
+        }
         Err(CreateRequestError::NoAmountAvailable) => static_error(
             StatusCode::BAD_REQUEST,
             "ONCHAIN_AMOUNT_UNAVAILABLE",
@@ -788,6 +793,7 @@ pub async fn generate_onchain_payment(
             }));
         }
     };
+    crate::services::onchain_watcher::hold_until(&db.pool, slot_id, client_id, expires_at).await;
 
     // The client renders this straight into the modal. It was never sent — the response
     // carried no `qr_svg` at all — so `paymentData.qr_svg` was always undefined and the

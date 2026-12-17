@@ -257,6 +257,8 @@ pub async fn generate_bolt12_payment(
             }));
         }
     };
+    let hold = crate::services::onchain_watcher::offer_hold_until(expires_at);
+    crate::services::onchain_watcher::hold_until(&db.pool, slot_id, client_id, hold).await;
 
     HttpResponse::Ok().json(json!({
         "id": id,

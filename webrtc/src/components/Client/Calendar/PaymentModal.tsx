@@ -369,6 +369,13 @@ export default function PaymentModal({
         }).catch((e) => console.error("release_slot failed:", e));
     };
 
+    // Only a hold this mount took is released on unmount: the header close, Back and leaving the
+    // page skip handleClose, and an untaken hold here may be a resumed payment's (F6).
+    const holdTakenRef = useRef(false);
+    const releaseHoldRef = useRef(releaseHold);
+    releaseHoldRef.current = releaseHold;
+    useEffect(() => () => { if (holdTakenRef.current) releaseHoldRef.current(); }, []);
+
 
     // A resume has the invoice but not the choice, so either one means a Lightning offer.
     const payingByOffer = onchainMethod === 'bolt12' || bolt12Invoice !== null;
@@ -649,6 +656,8 @@ export default function PaymentModal({
 
     const handleClose = () => {
         releaseHold();
+        // The resets below lift releaseHold's guards, so the unmount must not release again.
+        holdTakenRef.current = false;
         setStep('payment-choice');
         //setInvoiceData(null);
         setProBonoCode("");
@@ -708,6 +717,7 @@ export default function PaymentModal({
                 setStep("error"); return;
             }
             holdIdRef.current = typeof res.data?.id === "number" ? res.data.id : null;
+            holdTakenRef.current = true;
         } catch (err) {
             const status = axios.isAxiosError(err) ? err.response?.status : undefined;
             if (status === 409) { setSlotProblem("taken"); setStep("slot-unavailable"); return; }
@@ -808,13 +818,21 @@ export default function PaymentModal({
                     clearPendingPayment(lawyerId);
                     if (s.status === 'refunded') setBridgeState('refunded');
                     else { setErrorMessage("The lawyer's bridge couldn't complete this payment. Try again or choose another way to pay."); setStep('error'); }
+                    paymentStartedRef.current = false;
+                    releaseHold();
+                    onSlotReleased?.();
                     return;
                 }
                 if (s.expired === true && !s.txid && Date.now() >= bridgeExpiresRef.current) {
                     stopOnchainPoll();
                     // A late payment can't land on the old price: the bridge refuses it and gives it back.
                     if (Date.now() < bridgeWindowEndRef.current) void newBridgeQuote(false);
-                    else { clearPendingPayment(lawyerId); setBridgeState('expired'); }
+                    else {
+                        clearPendingPayment(lawyerId); setBridgeState('expired');
+                        paymentStartedRef.current = false;
+                        releaseHold();
+                        onSlotReleased?.();
+                    }
                     return;
                 }
             }
@@ -850,6 +868,10 @@ export default function PaymentModal({
             } else if (s.expired === true) {
                 stopOnchainPoll();
                 clearPendingPayment(lawyerId);
+                // A payment the server saw keeps its hold: release_slot refuses those itself.
+                paymentStartedRef.current = false;
+                releaseHold();
+                onSlotReleased?.();
                 const arrived = s.amount_received_sats ?? 0;
                 setErrorMessage(arrived > 0
                     ? `This invoice expired. ${arrived.toLocaleString()} sats reached the lawyer's XBTPay store; contact the lawyer about them.`
@@ -953,6 +975,9 @@ export default function PaymentModal({
         startOnchainPoll(data.id);
     } catch (e) {
         setErrorMessage(e instanceof Error ? e.message : "Failed to start checkout"); setStep('error');
+        // No payment exists, so nothing can claim the slot: free it for another way to pay (F6).
+        releaseHold();
+        onSlotReleased?.();
     }
     };
 
@@ -1511,11 +1536,16 @@ export default function PaymentModal({
                 sx={{ textTransform: "none", fontWeight: 600 }}
                 onClick={() => {
                     if (isProBono) setStep("probono-entry");
-                    else if (isOnchain) startOnchainNewTab();
-                    else setStep("lightning");
+                    // Through reserve_slot again: the failed start freed the hold, or it lapsed (F8).
+                    else void handleProceedToPayment();
                 }}>
                     Try again
                 </Button>
+                {!isProBono && (
+                <Button variant="outlined" onClick={chooseAnotherWay} sx={{ textTransform: "none" }}>
+                    Choose another way to pay
+                </Button>
+                )}
                 <Button onClick={handleCancel} sx={{ textTransform: "none" }}>Close</Button>
                 </Stack>
             </Box>
