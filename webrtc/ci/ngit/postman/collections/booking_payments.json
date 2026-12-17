@@ -2350,7 +2350,7 @@
               "(function(){",
               "    pm.test(\"Status code is 200\", function () { pm.response.to.have.status(200); });",
               "    const r = pm.response.json();",
-              "    pm.test(\"pending, destination echoed back trimmed\", function () { pm.expect(r.status).to.eql(\"pending\"); pm.expect(r.refund_destination).to.eql(\"xbt1qfixturerefunddestination\"); pm.expect(r.settled_at).to.eql(null); });",
+              "    pm.test(\"pending, destination echoed back trimmed\", function () { pm.expect(r.status).to.eql(\"pending\"); pm.expect(r.refund_destination).to.eql(\"xbt1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpxchr2c\"); pm.expect(r.settled_at).to.eql(null); });",
               "})();"
             ]
           }
@@ -2381,7 +2381,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n    \"destination\": \"  xbt1qfixturerefunddestination \"\n}",
+          "raw": "{\n    \"destination\": \"  xbt1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpxchr2c \"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -2459,7 +2459,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n    \"destination\": \"xbt1qstolen\"\n}",
+          "raw": "{\n    \"destination\": \"xbt1qqgpqyqszqgpqyqszqgpqyqszqgpqyqszhu3xpw\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -2604,7 +2604,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n    \"destination\": \"xbt1qtoolate\"\n}",
+          "raw": "{\n    \"destination\": \"xbt1qqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrkvs8t0\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -3123,7 +3123,7 @@
             "exec": [
               "(function(){",
               "    pm.test(\"Status code is 200\", function () { pm.response.to.have.status(200); });",
-              "    pm.test(\"still waiting, destination kept\", function () { const r = pm.response.json(); pm.expect(r.status).to.eql(\"awaiting_original_confirmation\"); pm.expect(r.refund_destination).to.eql(\"xbt1qearly\"); });",
+              "    pm.test(\"still waiting, destination kept\", function () { const r = pm.response.json(); pm.expect(r.status).to.eql(\"awaiting_original_confirmation\"); pm.expect(r.refund_destination).to.eql(\"xbt1qqszqgpqyqszqgpqyqszqgpqyqszqgpqykuhzvn\"); });",
               "})();"
             ]
           }
@@ -3154,7 +3154,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n    \"destination\": \"xbt1qearly\"\n}",
+          "raw": "{\n    \"destination\": \"xbt1qqszqgpqyqszqgpqyqszqgpqyqszqgpqykuhzvn\"\n}",
           "options": {
             "raw": {
               "language": "json"
