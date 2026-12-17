@@ -2,7 +2,8 @@ import axios, { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 import { API_URL } from '../../config/api';
 import { useTokenState } from '../States/AuthStates';
 import { useServerStatusState } from '../States/ServerStatusState';
-import { getActiveAuthContext } from './AuthContext';
+import { jwtDecode } from 'jwt-decode';
+import { getActiveAuthContext, normalizeWireRole, type AuthContextRole } from './AuthContext';
 
 export interface ApiError {
   error: string;
@@ -104,8 +105,10 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 // Response interceptor: if we get 401, try to refresh using the refresh cookie.
 // The refresh endpoint must be implemented server-side to read the HTTP-only
 // refresh cookie and return a new access token in JSON { token: "..." }.
-let isRefreshing = false;
-let pendingRequests: Array<(token?: string | null) => void> = [];
+// One refresh at a time, shared by every caller: the refresh token rotates, so a second request
+// is refused, and a caller handed the stored token instead would reconnect with the token that
+// had just expired (after a deploy every socket reconnects at once).
+let refreshInFlight: Promise<string | null> | null = null;
 
 /**
  * Calls the refresh endpoint with HTTP-only cookie; on success stores new access token in Zustand and returns it.
@@ -115,8 +118,31 @@ let pendingRequests: Array<(token?: string | null) => void> = [];
 // one, and a guest's renew must work before anything else of the guest flow is loaded.
 const GUEST_SESSION_KEY = 'moreinlaw.guestSession';
 
-const isGuestTab = (): boolean => {
+export const isGuestTab = (): boolean => {
   try { return sessionStorage.getItem(GUEST_SESSION_KEY) !== null; } catch { return false; }
+};
+
+const decodeClaims = (token: string | null): { role?: string; exp?: number } | null => {
+  if (!token) return null;
+  try { return jwtDecode<{ role?: string; exp?: number }>(token); } catch { return null; }
+};
+
+/** When the access token expires, in epoch ms; null when it can't be read. */
+export const tokenExpiryMs = (token: string | null): number | null => {
+  const exp = decodeClaims(token)?.exp;
+  return typeof exp === 'number' ? exp * 1000 : null;
+};
+
+// The tab's stored context can be gone while its token is still good (Room 22, 2026-12-16: the
+// refresh then gave up without a request and the call lost every socket on the next reconnect).
+// The token says which account it belongs to, and the refresh cookie is named after that role.
+const contextFromToken = (token: string | null): AuthContextRole | null => {
+  const role = decodeClaims(token)?.role;
+  if (!role) return null;
+  const context = normalizeWireRole(role);
+  return context === 'lawyer' || context === 'client' || context === 'super_admin' || context === 'paralegal'
+    ? context
+    : null;
 };
 
 /**
@@ -144,8 +170,9 @@ async function attemptGuestRenew(): Promise<string | null> {
   return current;
 }
 
-async function attemptRefresh(context?: string): Promise<string | null> {
+async function attemptRefresh(requested?: string): Promise<string | null> {
   if (isGuestTab()) return attemptGuestRenew();
+  const context = requested || contextFromToken(useTokenState.getState().accessToken);
   if (!context) {
     return null;
   }
@@ -170,38 +197,51 @@ async function attemptRefresh(context?: string): Promise<string | null> {
       useTokenState.getState().setAccessToken(newToken);
       return newToken;
     }
-  } catch {
-    // refresh failed (refresh cookie expired or invalid)
-    useTokenState.getState().clearAccessToken();
+  } catch (err) {
+    // Only the server refusing the cookie ends the session. No answer at all is a server that is
+    // down or restarting (a deploy), and wiping the token then would sign the tab out for good.
+    const status = (err as { response?: { status?: number } })?.response?.status;
+    if (status === 401 || status === 403) useTokenState.getState().clearAccessToken();
     return null;
   }
   return null;
 }
 
+// Cleared however the refresh settles: one that never settled once left every later 401 queued
+// forever (the payment-confirm hang); attemptRefresh's timeout bounds how long that can be.
+function refreshOnce(context?: string): Promise<string | null> {
+  refreshInFlight ??= attemptRefresh(context).finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
 /**
- * Proactively refresh the access token, for callers that are not axios requests.
+ * Refresh the access token now, for callers that are not axios requests.
  *
  * The interceptor below only refreshes *reactively*, off a 401. That is fine for REST, but
  * a WebSocket carries its token in the connect URL and gets no 401 to react to — a session
- * idle past the 5-minute token lifetime would reconnect with a long-dead token and be
- * rejected forever. See `createAuthedProvider` in `yjsProvider.ts`.
- *
- * Shares `isRefreshing` with the interceptor so a reconnect loop cannot stampede
- * `/api/login/refresh`; concurrent callers get the currently-stored token instead.
+ * past the one-hour token lifetime would reconnect with a dead token and be rejected forever.
+ * See `createAuthedProvider` in `yjsProvider.ts` and `tokenRenewal.ts`.
  */
 export async function refreshAccessToken(): Promise<string | null> {
   const state = useTokenState.getState();
-  if (isRefreshing) return state.accessToken ?? null;
-
-  isRefreshing = true;
-  try {
-    return await attemptRefresh(state.authContext || getActiveAuthContext() || undefined);
-  } finally {
-    isRefreshing = false;
-  }
+  return refreshOnce(state.authContext || getActiveAuthContext() || undefined);
 }
 
-/** Response interceptor: on 401 attempts token refresh, queues concurrent requests, retries with new token or rejects. */
+// Short enough that a token this close to expiry is renewed before the socket upgrade checks it.
+const RECONNECT_MIN_LIFETIME_MS = 30_000;
+
+/** The token a socket should connect with: the stored one, renewed first if it is (nearly) expired. */
+export async function tokenForReconnect(): Promise<string> {
+  const stored = useTokenState.getState().accessToken;
+  if (!stored) return '';
+  const expiry = tokenExpiryMs(stored);
+  if (expiry === null || expiry - Date.now() > RECONNECT_MIN_LIFETIME_MS) return stored;
+  return (await refreshAccessToken()) ?? useTokenState.getState().accessToken ?? '';
+}
+
+/** Response interceptor: on 401 refreshes once (shared with concurrent 401s) and retries with the new token, or rejects. */
 api.interceptors.response.use(
   (response: AxiosResponse) => {
     // Any answer at all means the server is back.
@@ -218,51 +258,16 @@ api.interceptors.response.use(
     const originalRequest = error.config;
     if (!originalRequest) return Promise.reject(error);
 
-    // If 401 and we haven't tried refresh yet, try refresh
     if (error.response?.status === 401) {
-      if (!isRefreshing) {
-        isRefreshing = true;
-        const contextHeader = originalRequest?.headers?.['X-Auth-Context'] || useTokenState.getState().authContext || getActiveAuthContext();
-        let newToken: string | null = null;
-        try {
-          newToken = await attemptRefresh(contextHeader);
-        } finally {
-          // Always release the lock + drain the queue — otherwise one failed/slow
-          // refresh leaves isRefreshing=true and every later 401'd request queues
-          // forever (the payment-confirm hang).
-          isRefreshing = false;
-          pendingRequests.forEach((cb) => cb(newToken));
-          pendingRequests = [];
-        }
-
-        if (newToken) {
-          // retry original request with new token
-          originalRequest.headers = originalRequest.headers || {};
-          originalRequest.headers['Authorization'] = `Bearer ${newToken}`;
-          return axios(originalRequest);
-        }
-
-        // no new token -> reject and let caller handle (likely redirect to login)
-        return Promise.reject(error);
+      const contextHeader = originalRequest?.headers?.['X-Auth-Context'] || useTokenState.getState().authContext || getActiveAuthContext();
+      const newToken = await refreshOnce(contextHeader);
+      if (newToken) {
+        // Plain axios, so a second 401 is final rather than another refresh.
+        originalRequest.headers = originalRequest.headers || {};
+        originalRequest.headers['Authorization'] = `Bearer ${newToken}`;
+        return axios(originalRequest);
       }
-
-      // If a refresh is already in progress, queue the request
-      return new Promise((resolve, reject) => {
-        pendingRequests.push(async (token?: string | null) => {
-          if (token) {
-            originalRequest.headers = originalRequest.headers || {};
-            originalRequest.headers['Authorization'] = `Bearer ${token}`;
-            try {
-              const resp = await axios(originalRequest);
-              resolve(resp);
-            } catch (e) {
-              reject(e);
-            }
-          } else {
-            reject(error);
-          }
-        });
-      });
+      return Promise.reject(error);
     }
 
     return Promise.reject(error);

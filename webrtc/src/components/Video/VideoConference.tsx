@@ -102,7 +102,7 @@ import type { PeerConnections } from "../States/GlobalStates";
 import { useTokenState } from "../States/AuthStates";
 import { PEER_CONFIG, PRESENCE_WS_URL, ROOM_CHAT_TRANSPORT } from "../../config/api";
 import { describeIceServers, getIceConfig, isTurnProvisioned, primeIceServers } from "../Utils/iceServers";
-import api from "../Utils/apiClient";
+import api, { tokenForReconnect } from "../Utils/apiClient";
 import {
   startDiagSession,
   endDiagSession,
@@ -4041,12 +4041,25 @@ const buildDspChainSafe = async (
     // Opens (or re-opens, after a drop) the presence WebSocket. Reused on
     // reconnect so a mobile page-suspend / network flip recovers automatically
     // instead of leaving the client in a silent, un-knocked "joining" limbo.
+    // Renewing the token takes a request, and meanwhile socketRef still holds the closed socket,
+    // so the visibility handler would otherwise open a second one alongside the first.
+    let presenceConnecting = false;
     function connectPresence() {
-      // Token read here rather than closed over: this function is re-invoked by the
-      // reconnect timer, and access tokens live ~5 minutes, so a captured one is stale by
-      // the second attempt. Matches chatSocket.ts, which reads it per connect for the same
-      // reason.
-      const token = useTokenState.getState().accessToken ?? "";
+      if (presenceConnecting) return;
+      presenceConnecting = true;
+      // Renewed per connect, not closed over: an hour into a call the stored token has expired,
+      // and the upgrade is refused with no status the browser can read (Room 22, 2026-12-16).
+      // The catch matters: a rejection would leave presenceConnecting set and the room unreachable.
+      void tokenForReconnect()
+        .catch(() => useTokenState.getState().accessToken ?? "")
+        .then((token) => {
+          presenceConnecting = false;
+          if (cancelled || intentionalCloseRef.current) return;
+          openPresenceSocket(token);
+        });
+    }
+
+    function openPresenceSocket(token: string) {
       const ws = new WebSocket(
         `${PRESENCE_WS_URL}/ws/${room}?token=${encodeURIComponent(token)}`,
       );
@@ -4204,10 +4217,10 @@ const buildDspChainSafe = async (
       //
       // debug: 0 now matters for more than noise — peerjs logs its entire options bag, TURN
       // credential included, at debug >= 2. Don't raise it, even temporarily.
-      // Token read here, not closed over: createPeer is re-invoked on every rebuild and
-      // access tokens live ~5 minutes, so a captured one is stale by the second attempt --
-      // same reasoning as connectPresence above. The server swaps this out for the uuid
-      // segment before peerjs sees it, so a refreshed token never reads as ID_TAKEN.
+      // Token read here, not closed over: createPeer is re-invoked on every rebuild and a
+      // captured token goes stale; rebuildPeer renews it during the backoff. The server swaps
+      // this out for the uuid segment before peerjs sees it, so a refreshed token never reads
+      // as ID_TAKEN.
       const peer = new Peer(myPeerId, {
         ...PEER_CONFIG,
         token: useTokenState.getState().accessToken ?? "",
@@ -4458,6 +4471,9 @@ const buildDspChainSafe = async (
       // rebuild that *waited* on a dead credentials endpoint would turn a recoverable signaling
       // blip into a stalled reconnect.
       void primeIceServers().then(reconcileTurnProvisioning);
+      // Same for the sign-in: createPeer must stay synchronous and reads the stored token, so
+      // renew it now and the timer's createPeer() finds a live one instead of an expired one.
+      void tokenForReconnect();
       window.clearTimeout(peerRebuildTimerRef.current ?? undefined);
       peerRebuildTimerRef.current = window.setTimeout(() => {
         if (teardownRef.current) return;

@@ -601,43 +601,53 @@ pub fn check_auth_bearer(req: &HttpRequest) -> Result<Claims, ApiError> {
                     Err(e) => {
                         match e.kind() {
                             ErrorKind::ExpiredSignature => {
-                                warn!("[AUTH] bearer token expired");
+                                warn!(path = req.path(), "[AUTH] bearer token expired");
                             }
                             ErrorKind::InvalidSignature => {
-                                warn!("[AUTH] bearer token has invalid signature");
+                                warn!(
+                                    path = req.path(),
+                                    "[AUTH] bearer token has invalid signature"
+                                );
                             }
                             ErrorKind::InvalidToken => {
-                                warn!(token_len = token.len(), "[AUTH] bearer token is malformed");
+                                warn!(
+                                    path = req.path(),
+                                    token_len = token.len(),
+                                    "[AUTH] bearer token is malformed"
+                                );
                             }
                             ErrorKind::InvalidIssuer => {
-                                warn!("[AUTH] bearer token has invalid issuer");
+                                warn!(path = req.path(), "[AUTH] bearer token has invalid issuer");
                             }
                             ErrorKind::InvalidAudience => {
-                                warn!("[AUTH] bearer token has invalid audience");
+                                warn!(
+                                    path = req.path(),
+                                    "[AUTH] bearer token has invalid audience"
+                                );
                             }
                             ErrorKind::InvalidSubject => {
-                                warn!("[AUTH] bearer token has invalid subject");
+                                warn!(path = req.path(), "[AUTH] bearer token has invalid subject");
                             }
                             ErrorKind::ImmatureSignature => {
-                                warn!("[AUTH] bearer token is not yet valid");
+                                warn!(path = req.path(), "[AUTH] bearer token is not yet valid");
                             }
                             ErrorKind::InvalidAlgorithm => {
-                                warn!("[AUTH] bearer token algorithm mismatch");
+                                warn!(path = req.path(), "[AUTH] bearer token algorithm mismatch");
                             }
                             ErrorKind::MissingRequiredClaim(claim) => {
-                                warn!(claim = %claim, "[AUTH] bearer token missing required claim");
+                                warn!(path = req.path(), claim = %claim, "[AUTH] bearer token missing required claim");
                             }
                             ErrorKind::Base64(_) => {
-                                warn!("[AUTH] bearer token base64 decode error");
+                                warn!(path = req.path(), "[AUTH] bearer token base64 decode error");
                             }
                             ErrorKind::Json(e) => {
-                                warn!(error = ?e, "[AUTH] bearer token JSON decode error");
+                                warn!(path = req.path(), error = ?e, "[AUTH] bearer token JSON decode error");
                             }
                             ErrorKind::Utf8(e) => {
-                                warn!(error = ?e, "[AUTH] bearer token UTF-8 decode error");
+                                warn!(path = req.path(), error = ?e, "[AUTH] bearer token UTF-8 decode error");
                             }
                             _ => {
-                                warn!(error = ?e, "[AUTH] bearer token validation failed");
+                                warn!(path = req.path(), error = ?e, "[AUTH] bearer token validation failed");
                             }
                         }
                         return Err(ApiError::Unauthorized("Invalid token".into()));
