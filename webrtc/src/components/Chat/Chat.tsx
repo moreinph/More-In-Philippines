@@ -152,6 +152,7 @@ const ChatSidebar = ({ userName, isActive, onUnreadChange, role, sessionEpoch }:
   const participantNpubs = useCallTypes((s) => s.participantNpubs);
   const localPeerId = useCallTypes((s) => s.localPeerId);
   const ownNpub = useTokenState((s) => s.npub);
+  const authContext = useTokenState((s) => s.authContext);
   // Before the manager effect below. Room chat uses the same keys as 1:1 chat, so joining a
   // call moves chat to this tab.
   const roomChatNeedsKeys = ROOM_CHAT_TRANSPORT === "mls" && !!room;
@@ -181,8 +182,12 @@ const ChatSidebar = ({ userName, isActive, onUnreadChange, role, sessionEpoch }:
    * the stored account key and is therefore always available; `localPeerId`
    * catches the case where our roster entry carries no npub at all.
    */
-  const ownRoomHex = useMemo(() => resolveRoomChatOwnerKey(), []);
-  const roomSigner = useRoomChatSigner(ROOM_CHAT_TRANSPORT === "mls");
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- recompute once auth context or session npub settles
+  const ownRoomHex = useMemo(() => resolveRoomChatOwnerKey(), [ownNpub, authContext]);
+  const roomSigner = useRoomChatSigner(
+    ROOM_CHAT_TRANSPORT === "mls",
+    `${authContext ?? ""}:${ownNpub ?? ""}`,
+  );
   const peerNpubs = useMemo(() => {
     const out = new Set<string>();
     Object.entries(participantNpubs).forEach(([peerId, npub]) => {
@@ -271,6 +276,7 @@ const ChatSidebar = ({ userName, isActive, onUnreadChange, role, sessionEpoch }:
   // --- MLS transport: manager lifecycle ---
   useEffect(() => {
     if (ROOM_CHAT_TRANSPORT !== "mls") return;
+    if (!ownNpub) return;
     if (!chatMayRunHere()) return;
     const manager = new RoomMlsManager(
       {
@@ -286,7 +292,7 @@ const ChatSidebar = ({ userName, isActive, onUnreadChange, role, sessionEpoch }:
       managerRef.current = null;
       prevPeerNpubsRef.current = new Set();
     };
-  }, [room, role, sessionEpoch, chatOwnership]);
+  }, [room, role, sessionEpoch, chatOwnership, ownNpub, authContext]);
 
   // --- MLS transport: one-shot relay health check for the fixed room-chat
   // relay list. Report-only — never changes DEFAULT_RELAYS or which relays a
@@ -334,8 +340,8 @@ const ChatSidebar = ({ userName, isActive, onUnreadChange, role, sessionEpoch }:
     // line budget (a ghost participant is enough) would otherwise set a target
     // that can never be reached, leaving the composer disabled forever.
     setExpectedLineCount(Math.min(currentPeerNpubs.size, MAX_LINES));
-    // chatOwnership: a manager rebuilt after chat moves to this tab needs its lines opened again.
-  }, [peerNpubs, chatOwnership]);
+    // chatOwnership, ownNpub, authContext: a manager rebuilt once auth settles needs its lines opened.
+  }, [peerNpubs, chatOwnership, ownNpub, authContext]);
 
   // --- MLS transport: unread-count tracking (mirrors the Yjs path above) ---
   useEffect(() => {

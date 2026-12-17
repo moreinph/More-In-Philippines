@@ -35,11 +35,14 @@ import {
 } from "../../components/Utils/chatSigner";
 import {
 	chatIdentityHex,
+	chatUnavailableText,
 	currentChatSigner,
 	getChatSigner,
 	hasChatKey,
 	resetChatSigner,
+	signerUnavailableMessage,
 } from "../../components/Utils/chatSignerAccount";
+import { useTokenState } from "../../components/States/AuthStates";
 
 /** A NIP-07 provider backed by a real key, doing exactly what nos2x's background.js does. */
 function fakeExtension(sk: Uint8Array) {
@@ -62,6 +65,7 @@ const welcomeRumor = { kind: 444, content: "mls-welcome-bytes", tags: [["e", "kp
 afterEach(() => {
 	accountInfo = {};
 	extensionSignerEnabled = true;
+	useTokenState.setState({ accessToken: null, npub: null, authContext: null });
 	delete (window as Window & { nostr?: unknown }).nostr;
 	resetChatSigner();
 	jest.useRealTimers();
@@ -302,6 +306,41 @@ describe("getChatSigner", () => {
 	test("a corrupt stored nsec", async () => {
 		accountInfo = { signerType: "nsec", nsec: "nsec1notakey" };
 		await expect(getChatSigner()).resolves.toEqual({ ok: false, reason: "INVALID_NSEC" });
+	});
+
+	test("refuses private-key signer when stored key belongs to a different account than the session npub", async () => {
+		const lawyerSk = generateSecretKey();
+		const otherSk = generateSecretKey();
+		useTokenState.setState({ npub: nip19.npubEncode(getPublicKey(lawyerSk)), authContext: "lawyer" });
+		accountInfo = nsecAccount(otherSk);
+
+		await expect(getChatSigner()).resolves.toEqual({ ok: false, reason: "ACCOUNT_MISMATCH" });
+		expect(chatIdentityHex()).toBeNull();
+		expect(currentChatSigner()).toBeNull();
+		expect(signerUnavailableMessage("ACCOUNT_MISMATCH")).toMatch(/doesn't match/i);
+		expect(chatUnavailableText("SIGNER_ACCOUNT_MISMATCH")).toBe(signerUnavailableMessage("ACCOUNT_MISMATCH"));
+	});
+
+	test("refuses extension signer when stored accountInfo belongs to a different account than the session npub", async () => {
+		const lawyerSk = generateSecretKey();
+		const otherSk = generateSecretKey();
+		useTokenState.setState({ npub: nip19.npubEncode(getPublicKey(lawyerSk)), authContext: "lawyer" });
+		accountInfo = extensionAccount(otherSk);
+		installExtension(fakeExtension(otherSk));
+
+		await expect(getChatSigner()).resolves.toEqual({ ok: false, reason: "ACCOUNT_MISMATCH" });
+		expect(chatIdentityHex()).toBeNull();
+	});
+
+	test("accepts private-key signer when stored key matches the session npub", async () => {
+		const lawyerSk = generateSecretKey();
+		const pubkey = getPublicKey(lawyerSk);
+		useTokenState.setState({ npub: nip19.npubEncode(pubkey), authContext: "lawyer" });
+		accountInfo = nsecAccount(lawyerSk);
+
+		const result = await getChatSigner();
+		expect(result.ok && result.signer.pubkeyHex).toBe(pubkey);
+		expect(chatIdentityHex()).toBe(pubkey);
 	});
 });
 
