@@ -1,46 +1,113 @@
 //! Per-peer-IP rate limiter middleware built on `governor` (MIT), replacing the GPL-3.0
 //! `actix-governor`. Same semantics: one token replenishes every `period`, up to `burst`.
+//!
+//! The limiter keeps its own time that only moves forward (sweep F15). governor's default
+//! clock reads the CPU's raw counter, and when that stepped back (a laptop suspend, a VM
+//! moved between hosts) every request from an address was refused until real time caught up
+//! with the server's start: hours of 429s on /login/challenge, cleared only by a restart.
 
 use std::net::IpAddr;
 use std::num::NonZeroU32;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use actix_web::body::{BoxBody, MessageBody};
 use actix_web::dev::{ServiceRequest, ServiceResponse};
 use actix_web::http::{header, StatusCode};
 use actix_web::middleware::Next;
 use actix_web::{Error, HttpResponse};
-use governor::clock::{Clock, DefaultClock};
-use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
+use governor::clock::Clock;
+use governor::middleware::NoOpMiddleware;
+use governor::nanos::Nanos;
+use governor::state::keyed::DefaultKeyedStateStore;
+use governor::{Quota, RateLimiter};
+
+/// Where the limiter's clock reads time from: how long since some fixed moment.
+pub trait TimeSource: Clone + Send + Sync + 'static {
+    fn elapsed(&self) -> Duration;
+}
+
+/// The OS monotonic clock (`std::time::Instant`), not the CPU's raw counter.
+#[derive(Clone)]
+pub struct MonotonicSource(Instant);
+
+impl TimeSource for MonotonicSource {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// Limiter time: the sum of its source's forward steps. A step back adds nothing, so the
+/// limiter can never find itself before its own start.
+#[derive(Clone)]
+pub struct SteadyClock<S: TimeSource> {
+    source: S,
+    /// (last source reading, time counted so far)
+    state: Arc<Mutex<(Duration, Duration)>>,
+}
+
+impl<S: TimeSource> SteadyClock<S> {
+    fn new(source: S) -> Self {
+        let first = source.elapsed();
+        Self {
+            source,
+            state: Arc::new(Mutex::new((first, Duration::ZERO))),
+        }
+    }
+}
+
+impl<S: TimeSource> Clock for SteadyClock<S> {
+    type Instant = Nanos;
+
+    fn now(&self) -> Nanos {
+        let reading = self.source.elapsed();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (last, counted) = *state;
+        let counted = counted + reading.saturating_sub(last);
+        *state = (reading, counted);
+        Nanos::from(counted)
+    }
+}
+
+type Limiter<S> =
+    RateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, SteadyClock<S>, NoOpMiddleware<Nanos>>;
 
 #[derive(Clone)]
-pub struct IpRateLimiter {
-    inner: Arc<DefaultKeyedRateLimiter<IpAddr>>,
+pub struct IpRateLimiter<S: TimeSource = MonotonicSource> {
+    inner: Arc<Limiter<S>>,
+    clock: SteadyClock<S>,
 }
 
 impl IpRateLimiter {
     /// One request is replenished every `period`; up to `burst` may arrive at once.
     pub fn new(period: Duration, burst: u32) -> Self {
+        Self::with_source(period, burst, MonotonicSource(Instant::now()))
+    }
+}
+
+impl<S: TimeSource> IpRateLimiter<S> {
+    fn with_source(period: Duration, burst: u32, source: S) -> Self {
         let burst = NonZeroU32::new(burst).expect("rate-limit burst must be non-zero");
         let quota = Quota::with_period(period)
             .expect("rate-limit period must be non-zero")
             .allow_burst(burst);
+        let clock = SteadyClock::new(source);
         Self {
-            inner: Arc::new(RateLimiter::keyed(quota)),
+            inner: Arc::new(RateLimiter::new(
+                quota,
+                DefaultKeyedStateStore::default(),
+                &clock,
+            )),
+            clock,
         }
     }
 
     /// `Ok` if the request may proceed, else the seconds until it could.
     fn check(&self, ip: IpAddr) -> Result<(), u64> {
-        self.inner.check_key(&ip).map_err(|not_until| {
-            not_until
-                .wait_time_from(DefaultClock::default().now())
-                .as_secs()
-                + 1
-        })
+        self.inner
+            .check_key(&ip)
+            .map_err(|not_until| not_until.wait_time_from(self.clock.now()).as_secs() + 1)
     }
-
     /// Use as `.wrap(from_fn(move |req, next| limiter.clone().handle(req, next)))`.
     pub async fn handle(
         self,
@@ -74,6 +141,49 @@ impl IpRateLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A time source the test moves by hand, backwards too, as a TSC can after a suspend.
+    #[derive(Clone, Default)]
+    struct HandSource(Arc<std::sync::Mutex<Duration>>);
+    impl HandSource {
+        fn set(&self, d: Duration) {
+            *self.0.lock().unwrap() = d;
+        }
+    }
+    impl TimeSource for HandSource {
+        fn elapsed(&self) -> Duration {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    // Sweep F15: a clock that stepped back ~3 h locked /login/challenge out for hours
+    // ("Retry in 11335s", counting down) until a restart.
+    #[actix_web::test]
+    async fn a_clock_that_steps_back_does_not_lock_anyone_out() {
+        let source = HandSource::default();
+        let ip: IpAddr = "10.0.0.9".parse().unwrap();
+        source.set(Duration::from_secs(4 * 3600));
+        let limiter = IpRateLimiter::with_source(Duration::from_secs(2), 10, source.clone());
+
+        for _ in 0..10 {
+            assert!(limiter.check(ip).is_ok());
+        }
+        let wait = limiter.check(ip).unwrap_err();
+        assert!(wait <= 3, "burst used: short wait, got {wait}s");
+
+        // The source jumps back three hours, then real time moves on by 2 s.
+        source.set(Duration::from_secs(3600));
+        let wait = limiter.check(ip).unwrap_err();
+        assert!(
+            wait <= 3,
+            "right after the step back: a short wait, got {wait}s"
+        );
+        source.set(Duration::from_secs(3600 + 2));
+        assert!(
+            limiter.check(ip).is_ok(),
+            "locked out after the clock stepped back"
+        );
+    }
     use actix_web::middleware::from_fn;
     use actix_web::{test, web, App};
 
