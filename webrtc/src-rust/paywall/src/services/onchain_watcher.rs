@@ -540,6 +540,42 @@ pub(crate) async fn extend_hold(db: &Pool<Postgres>, slot_id: Option<i64>, clien
     }
 }
 
+/// Keeps the client's own hold for as long as the payment they just started can be paid.
+/// reserve_slot holds only a short start window, so a start that fails or a tab that closes
+/// frees the slot soon instead of a day later (F6). Only this client's pending hold, and
+/// never shorter: `slot_id` comes from the client.
+pub async fn hold_until(
+    db: &Pool<Postgres>,
+    slot_id: Option<i64>,
+    client_id: i64,
+    until: chrono::DateTime<chrono::Utc>,
+) {
+    let Some(slot_id) = slot_id else {
+        return;
+    };
+    if let Err(e) = sqlx::query(
+        "UPDATE lawyer_time_slots
+            SET reserved_until = GREATEST(COALESCE(reserved_until, now()), $3),
+                updated_at = now()
+          WHERE id = $1 AND client_id = $2 AND status = 'pending'",
+    )
+    .bind(slot_id)
+    .bind(client_id)
+    .bind(until)
+    .execute(db)
+    .await
+    {
+        eprintln!("[slot hold] could not hold slot {slot_id} until the payment expires: {e}");
+    }
+}
+
+/// A Lightning offer receipt still books after its invoice expires, so its hold outlasts it.
+pub fn offer_hold_until(
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    expires_at + chrono::Duration::minutes(30)
+}
+
 /// The same two notifications the BTCPay path sends on settlement. Log-and-continue: the
 /// payment is already confirmed on-chain, and a failed insert must not undo that.
 /// create_notification_once keeps a retry from writing a second row.
