@@ -243,6 +243,16 @@ export function hasChatKey(): boolean {
 	return !!info.nsec;
 }
 
+/** True when the browser holds a stored chat key, but it belongs to a different account than the active session. */
+export function hasChatKeyMismatch(): boolean {
+	const expectedHex = sessionPubkeyHex();
+	if (!expectedHex) return false;
+	const info = readStoredAccountInfo(expectedHex);
+	if (hasKeyForOtherAccount(info, expectedHex)) return true;
+	if (info.signerType === "nip-07" || typeof info.nsec === "string") return false;
+	return hasKeyForOtherAccount(getNamespacedAccountInfo(useTokenState.getState().authContext), expectedHex);
+}
+
 /** What to tell the person when chat has no signer. Shared by Messages, room chat and attachments. */
 export function signerUnavailableMessage(reason: ChatSignerUnavailableReason): string {
 	switch (reason) {

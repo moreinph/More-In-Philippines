@@ -92,6 +92,32 @@ const nowS = () => Math.round(Date.now() / 1000);
 /** nostr-tools' `createSeal` spread, so an extension user's seal looks like anyone else's. */
 const randomPastS = () => Math.round(nowS() - Math.random() * TWO_DAYS_S);
 
+// NIP-44 v2 spec base64 payload bounds: 99..65603 raw bytes -> 132..87472 base64 chars.
+const NIP44_MIN_PAYLOAD_LEN = 132;
+const NIP44_MAX_PAYLOAD_LEN = 87_472;
+
+// Crypto/format errors from an extension's NIP-44 call mean the payload itself is malformed or
+// not decryptable by this key, never that the user refused permission.
+const NIP44_DATA_ERROR =
+	/invalid (?:payload|data|base64|mac|padding|plaintext|pubkey|public key|point)|unknown encryption version|payload must be|bad mac|decryption failed|decrypt failed|failed to decrypt/i;
+
+function isNip44DataError(cause: unknown): boolean {
+	const message = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+	return NIP44_DATA_ERROR.test(message);
+}
+
+function assertNip44Payload(payload: unknown): asserts payload is string {
+	if (typeof payload !== "string") {
+		throw new Error("payload must be a valid string");
+	}
+	if (payload.length < NIP44_MIN_PAYLOAD_LEN || payload.length > NIP44_MAX_PAYLOAD_LEN) {
+		throw new Error(`invalid payload length: ${payload.length}`);
+	}
+	if (payload[0] === "#") {
+		throw new Error("unknown encryption version");
+	}
+}
+
 export interface ExtensionChatSigner extends ChatSigner {
 	/** True after a refusal or timeout, until `resume()`; requests fail without reaching the extension. */
 	readonly paused: boolean;
@@ -118,8 +144,8 @@ export function extensionSigner(
 		if (changed) options.onPausedChange?.(err !== null);
 	};
 	const queue = serialQueue(EXTENSION_CALL_TIMEOUT_MS);
-	const enqueue = <T>(call: () => Promise<T>): Promise<T> =>
-		queue(() => (pausedBy ? Promise.reject(pausedBy) : call())).catch((err: unknown) => {
+	const enqueue = <T>(call: () => Promise<T>, isDataError?: (cause: unknown) => boolean): Promise<T> =>
+		queue(() => (pausedBy ? Promise.reject(pausedBy) : call()), isDataError).catch((err: unknown) => {
 			if (err instanceof SignerRefusedError && !pausedBy) setPaused(err);
 			throw err;
 		});
@@ -142,7 +168,10 @@ export function extensionSigner(
 		async wrapGift(draft, recipientHex) {
 			const rumor = { created_at: nowS(), content: "", tags: [], ...draft, pubkey: pubkeyHex } as Rumor;
 			rumor.id = getEventHash(rumor);
-			const sealed = await enqueue(() => nip44().encrypt(recipientHex, JSON.stringify(rumor)));
+			const sealed = await enqueue(
+				() => nip44().encrypt(recipientHex, JSON.stringify(rumor)),
+				isNip44DataError,
+			);
 			const seal = await signEvent({ kind: SEAL_KIND, content: sealed, created_at: randomPastS(), tags: [] });
 			return nip59.createWrap(seal, recipientHex);
 		},
@@ -150,14 +179,20 @@ export function extensionSigner(
 			if (wrap.kind !== GIFT_WRAP_KIND) {
 				throw new Error(`unexpected wrap kind ${wrap.kind}, expected ${GIFT_WRAP_KIND}`);
 			}
-			const seal = JSON.parse(await enqueue(() => nip44().decrypt(wrap.pubkey, wrap.content))) as NostrEvent;
+			assertNip44Payload(wrap.content);
+			const seal = JSON.parse(
+				await enqueue(() => nip44().decrypt(wrap.pubkey, wrap.content), isNip44DataError),
+			) as NostrEvent;
 			if (seal.kind !== SEAL_KIND) {
 				throw new Error(`unexpected seal kind ${seal.kind}, expected ${SEAL_KIND}`);
 			}
 			if (!verifyEvent(seal)) {
 				throw new Error("seal signature is invalid");
 			}
-			const rumor = JSON.parse(await enqueue(() => nip44().decrypt(seal.pubkey, seal.content))) as Rumor;
+			assertNip44Payload(seal.content);
+			const rumor = JSON.parse(
+				await enqueue(() => nip44().decrypt(seal.pubkey, seal.content), isNip44DataError),
+			) as Rumor;
 			if (rumor.pubkey !== seal.pubkey) {
 				throw new Error(`rumor pubkey ${rumor.pubkey} does not match seal pubkey ${seal.pubkey}`);
 			}
@@ -172,32 +207,39 @@ export function extensionSigner(
  */
 function serialQueue(timeoutMs: number) {
 	let tail: Promise<unknown> = Promise.resolve();
-	return <T>(call: () => Promise<T>): Promise<T> => {
-		const run = tail.then(() => withTimeout(call, timeoutMs));
+	return <T>(call: () => Promise<T>, isDataError?: (cause: unknown) => boolean): Promise<T> => {
+		const run = tail.then(() => withTimeout(call, timeoutMs, isDataError));
 		tail = run.catch(() => undefined);
 		return run;
 	};
 }
 
-function withTimeout<T>(call: () => Promise<T>, timeoutMs: number): Promise<T> {
+function withTimeout<T>(
+	call: () => Promise<T>,
+	timeoutMs: number,
+	isDataError?: (cause: unknown) => boolean,
+): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		const timer = setTimeout(() => reject(new SignerRefusedError("timeout")), timeoutMs);
 		const settle = (fn: () => void) => {
 			clearTimeout(timer);
 			fn();
 		};
-		const asRefusal = (cause: unknown) =>
-			cause instanceof SignerRefusedError ? cause : new SignerRefusedError("denied", { cause });
+		const toError = (cause: unknown) => {
+			if (cause instanceof SignerRefusedError) return cause;
+			if (isDataError?.(cause)) return cause instanceof Error ? cause : new Error(String(cause));
+			return new SignerRefusedError("denied", { cause });
+		};
 		let pending: Promise<T>;
 		try {
 			pending = call();
 		} catch (cause) {
-			settle(() => reject(asRefusal(cause)));
+			settle(() => reject(toError(cause)));
 			return;
 		}
 		pending.then(
 			(value) => settle(() => resolve(value)),
-			(cause) => settle(() => reject(asRefusal(cause))),
+			(cause) => settle(() => reject(toError(cause))),
 		);
 	});
 }

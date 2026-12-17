@@ -167,6 +167,55 @@ describe("extensionSigner", () => {
 		expect((err as SignerRefusedError).reason).toBe("denied");
 	});
 
+	test("an oversized gift wrap is rejected before calling the extension and does not pause the signer", async () => {
+		const sk = generateSecretKey();
+		const ext = fakeExtension(sk);
+		const pausedChanges: boolean[] = [];
+		const signer = extensionSigner(ext, getPublicKey(sk), { onPausedChange: (p) => pausedChanges.push(p) });
+		const oversizedWrap = {
+			...nip59.wrapEvent(welcomeRumor, generateSecretKey(), getPublicKey(sk)),
+			content: "A".repeat(109_324),
+		};
+
+		const err = await signer.unwrapGift(oversizedWrap).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(SignerRefusedError);
+		expect(ext.nip44.decrypt).not.toHaveBeenCalled();
+		expect(signer.paused).toBe(false);
+		expect(pausedChanges).toEqual([]);
+
+		// Subsequent valid calls continue working without needing resume().
+		const validWrap = nip59.wrapEvent(welcomeRumor, generateSecretKey(), getPublicKey(sk));
+		await expect(signer.unwrapGift(validWrap)).resolves.toMatchObject(welcomeRumor);
+	});
+
+	test("a NIP-44 decryption error on a bad wrap does not pause the extension signer", async () => {
+		const sk = generateSecretKey();
+		const otherSk = generateSecretKey();
+		const ext = fakeExtension(sk);
+		const pausedChanges: boolean[] = [];
+		const signer = extensionSigner(ext, getPublicKey(sk), { onPausedChange: (p) => pausedChanges.push(p) });
+		// Wrap encrypted for a different recipient causes nip44.decrypt to throw "invalid MAC".
+		const wrongRecipientWrap = nip59.wrapEvent(welcomeRumor, generateSecretKey(), getPublicKey(otherSk));
+
+		const err = await signer.unwrapGift(wrongRecipientWrap).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(SignerRefusedError);
+		expect(signer.paused).toBe(false);
+		expect(pausedChanges).toEqual([]);
+
+		// Also verify extension-prefixed payload/MAC errors (like nos2x-fox) stay non-refusal errors.
+		ext.nip44.decrypt.mockRejectedValueOnce(new Error("nos2x-fox: invalid payload length: 109324"));
+		const wrap = nip59.wrapEvent(welcomeRumor, generateSecretKey(), getPublicKey(sk));
+		const extErr = await signer.unwrapGift(wrap).catch((e: unknown) => e);
+		expect(extErr).toBeInstanceOf(Error);
+		expect(extErr).not.toBeInstanceOf(SignerRefusedError);
+		expect(signer.paused).toBe(false);
+
+		// Subsequent signEvent/unwrapGift still succeeds.
+		await expect(signer.unwrapGift(wrap)).resolves.toMatchObject(welcomeRumor);
+	});
+
 	test("runs one extension request at a time", async () => {
 		const sk = generateSecretKey();
 		const ext = fakeExtension(sk);

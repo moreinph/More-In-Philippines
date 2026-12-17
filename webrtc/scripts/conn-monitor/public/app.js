@@ -78,7 +78,11 @@ function causeOf(a, b) {
   if (rl) return { peer: rl, short: `${nameOf(rl)} cannot reach the chat relays`, long: `${nameOf(rl)}'s browser cannot reach the chat relays: their network probably blocks them. Video still works because it goes through our own servers.` };
   const sg = [a, b].find((p) => badState(personOf(p)?.signer));
   if (sg) {
-    const how = personOf(sg).signer === 'missing' ? 'it has nothing to sign with, such as a missing Nostr extension' : 'the signing prompt was refused or closed';
+    const state = personOf(sg).signer;
+    if (state === 'mismatch') {
+      return { peer: sg, short: `${nameOf(sg)}'s saved chat key belongs to another account`, long: `${nameOf(sg)}'s browser holds a chat key for a different account than the one signed into this call. Signing out and signing back in with their key fixes it.` };
+    }
+    const how = state === 'missing' ? 'it has nothing to sign with, such as a missing Nostr extension' : 'the signing prompt was refused or closed';
     return { peer: sg, short: `${nameOf(sg)}'s chat key is not signed`, long: `${nameOf(sg)}'s browser has no signed chat key: ${how}. Nobody can start a chat with them until that is fixed.` };
   }
   return null;
@@ -89,10 +93,12 @@ function personWarns(peer) {
   const out = [];
   if (skewed(peer)) out.push(`Clock ${clockWords(skewOf(peer))}`);
   if (p && badState(p.relays)) out.push('Cannot reach chat relays');
-  if (p && badState(p.signer)) out.push(p.signer === 'missing' ? 'No chat signer' : 'Chat signing refused');
+  if (p && badState(p.signer)) {
+    out.push(p.signer === 'mismatch' ? 'Chat key mismatch' : p.signer === 'missing' ? 'No chat signer' : 'Chat signing refused');
+  }
   return out;
 }
-const TAG_WORD = { 'Cannot reach chat relays': 'relays blocked', 'Chat signing refused': 'signing refused', 'No chat signer': 'no signer' };
+const TAG_WORD = { 'Cannot reach chat relays': 'relays blocked', 'Chat signing refused': 'signing refused', 'No chat signer': 'no signer', 'Chat key mismatch': 'key mismatch' };
 /** The side worth naming first: the one waiting for something that never came. */
 const stuckSide = (c) => (c.late ?? []).slice().sort((x, y) => (x.stage === 'awaiting-invite' ? -1 : 0) - (y.stage === 'awaiting-invite' ? -1 : 0))[0];
 function chatShort(c, a, b) {

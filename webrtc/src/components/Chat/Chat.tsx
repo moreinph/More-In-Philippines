@@ -405,8 +405,11 @@ const ChatSidebar = ({ userName, isActive, onUnreadChange, role, sessionEpoch }:
   // from a line that is merely slow.
   useEffect(() => {
     if (ROOM_CHAT_TRANSPORT !== "mls") return;
+    const isMismatch =
+      roomSigner.problem === "SIGNER_ACCOUNT_MISMATCH" ||
+      roomSigner.problem === "SIGNER_EXTENSION_WRONG_ACCOUNT";
     recordChatRoomState({
-      signer: roomSigner.problem ? "missing" : roomSigner.paused ? "refused" : "ok",
+      signer: isMismatch ? "mismatch" : roomSigner.problem ? "missing" : roomSigner.paused ? "refused" : "ok",
       relays: relayHealthDegraded ? "degraded" : "ok",
     });
   }, [roomSigner.problem, roomSigner.paused, relayHealthDegraded]);
