@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn a_valid_autodrafter_secret_marks_the_maintainer_instance() {
-        let hex = Keys::generate().secret_key().unwrap().to_secret_hex();
+        let hex = Keys::generate().secret_key().to_secret_hex();
         assert_eq!(maintainer_secret_state(Some(&hex)), Ok(true));
     }
 }

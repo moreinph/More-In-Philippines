@@ -67,13 +67,14 @@ strsim = "0.11"
 urlencoding = "2.1"
 
 # The federation protocol every instance shares (the MoreInLaw-Kernel repo).
-moreinlaw-kernel = "0.8.1"
+moreinlaw-kernel = "0.9.0"
 # Reads a lawyer's connected calendar link into busy blocks (workspace member; no database code,
 # services/external_calendar.rs supplies the storage and the schedule).
 calendar-sync = { path = "calendar-sync" }
-nostr = "0.33.0"
+# 0.44 gates NIP-44 and NIP-98 behind features (0.33 had them on by default).
+nostr = { version = "0.44.7", features = ["nip44", "nip98"] }
 # Relay client for server-side badge publishing (Host-authored kind-10777 events).
-nostr-sdk = "0.33.0"
+nostr-sdk = "0.44.1"
 # Direct dep so the server and examples can pin a rustls `CryptoProvider` before connecting to relays --
 # both `ring` and `aws-lc-rs` end up in the dependency graph transitively, which otherwise
 # leaves rustls unable to auto-select one (panics at first TLS handshake). See

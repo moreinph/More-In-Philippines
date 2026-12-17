@@ -1599,13 +1599,14 @@ mod server_tag_tests {
 
     fn signed_login(tags: Vec<Tag>) -> (NostrEventPayload, String) {
         let keys = Keys::generate();
-        let ev = EventBuilder::new(Kind::Custom(42069), "challenge", tags)
-            .to_event(&keys)
+        let ev = EventBuilder::new(Kind::Custom(42069), "challenge")
+            .tags(tags)
+            .sign_with_keys(&keys)
             .expect("event signs");
         let payload = NostrEventPayload {
             kind: 42069,
-            created_at: ev.created_at.as_u64(),
-            tags: ev.tags.iter().map(|t| t.as_vec().to_vec()).collect(),
+            created_at: ev.created_at.as_secs(),
+            tags: ev.tags.iter().map(|t| t.as_slice().to_vec()).collect(),
             content: ev.content.clone(),
             pubkey: ev.pubkey.to_string(),
         };
@@ -1613,7 +1614,7 @@ mod server_tag_tests {
     }
 
     fn server_tag(origin: &str) -> Tag {
-        Tag::parse(&["server", origin]).unwrap()
+        Tag::parse(["server", origin]).unwrap()
     }
 
     #[test]
@@ -1683,8 +1684,8 @@ mod npub_binding_tests {
     use crate::components::structs::auth::ChallengeStore;
 
     fn login_signed_by(keys: &Keys, claimed_npub: &str) -> (ChallengeStore, VerifyLoginRequest) {
-        let ev = EventBuilder::new(Kind::Custom(42069), "challenge", Vec::<Tag>::new())
-            .to_event(keys)
+        let ev = EventBuilder::new(Kind::Custom(42069), "challenge")
+            .sign_with_keys(keys)
             .expect("event signs");
         let store = ChallengeStore::new();
         store
@@ -1697,7 +1698,7 @@ mod npub_binding_tests {
             signature: ev.sig.to_string(),
             event: NostrEventPayload {
                 kind: 42069,
-                created_at: ev.created_at.as_u64(),
+                created_at: ev.created_at.as_secs(),
                 tags: vec![],
                 content: ev.content.clone(),
                 pubkey: ev.pubkey.to_string(),

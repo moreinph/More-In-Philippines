@@ -125,7 +125,7 @@ async fn worker_loop(pool: PgPool, poll_ms: u64, batch: i64, max_attempts: i32) 
 /// The queue is empty: close the relay connections until there is work again.
 async fn release(slot: &mut ClientSlot<Client>) {
     if let Some(client) = slot.take() {
-        client.disconnect().await.ok();
+        client.disconnect().await;
     }
 }
 
