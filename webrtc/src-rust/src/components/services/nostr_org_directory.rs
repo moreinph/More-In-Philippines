@@ -78,7 +78,7 @@ mod tests {
             updated_at: now,
         };
         let ev = build_directory_event(&maintainer, &org, EntryStatus::Listed).unwrap();
-        let tags: Vec<Vec<String>> = ev.tags().iter().map(|t| t.as_vec().to_vec()).collect();
+        let tags: Vec<Vec<String>> = ev.tags.iter().map(|t| t.as_slice().to_vec()).collect();
         for want in [
             vec!["d", "main-org"],
             vec!["name", "Main Org"],

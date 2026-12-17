@@ -846,14 +846,14 @@ mod tests {
 
         // The wrapped key round-trips from a one-time key to the service key as VD does it.
         let wrapped = nostr::nips::nip44::encrypt(
-            one_time.secret_key().unwrap(),
+            one_time.secret_key(),
             &service.public_key(),
             hex::encode(file_key),
             nostr::nips::nip44::Version::V2,
         )
         .unwrap();
         let hex_key = nostr::nips::nip44::decrypt(
-            service.secret_key().unwrap(),
+            service.secret_key(),
             &one_time.public_key(),
             &wrapped,
         )

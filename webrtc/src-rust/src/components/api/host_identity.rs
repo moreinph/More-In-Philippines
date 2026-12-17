@@ -33,6 +33,7 @@ pub fn identity_from(
         slug,
         operator_npub,
         name: name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
+        kernel_version: Some(moreinlaw_kernel::KERNEL_VERSION.to_string()),
     })
 }
 

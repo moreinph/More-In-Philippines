@@ -119,9 +119,7 @@ fn digest_message(payload: &[u8]) -> Message {
 /// `MIL1.<base64url(payload)>.<base64url(signature)>`, BIP-340 over SHA-256 of the payload bytes.
 pub fn sign_qr(signer: &Keys, payload: &QrPayload) -> Result<String, StampError> {
     let bytes = serde_json::to_vec(payload).map_err(|e| StampError::Write(e.to_string()))?;
-    let sig = signer
-        .sign_schnorr(&digest_message(&bytes))
-        .map_err(|e| StampError::Write(e.to_string()))?;
+    let sig = signer.sign_schnorr(&digest_message(&bytes));
     Ok(format!(
         "{QR_PREFIX}.{}.{}",
         URL_SAFE_NO_PAD.encode(&bytes),

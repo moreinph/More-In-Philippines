@@ -120,7 +120,7 @@ use tracing::{error, info, warn};
 use super::badge_relay_delivery::{choose_primary, relay_results, RelayResult};
 use super::lawyer_renewal::{badge_expiration_unix, renewal_window_secs};
 use super::nostr_keys::host_operator_keys;
-use super::org_relays::host_relays;
+use super::org_relays::{host_relays, sent};
 use super::relay_pacer::{classify, cool_down, pacer};
 use super::relay_policy::publish_order;
 use moreinlaw_kernel::badge::build_badge;
@@ -154,25 +154,31 @@ fn build_badge_definition(keys: &Keys) -> Option<Event> {
         }
     };
 
+    // 0.44 takes a parsed Url where 0.33 took any string; an unparsable one skips the layer, as unset does.
+    let (image_url, thumb_url) = match (
+        Url::parse(&image_url),
+        thumb_url.as_deref().map(Url::parse).transpose(),
+    ) {
+        (Ok(i), Ok(t)) => (i, t),
+        _ => {
+            warn!("HOST_BADGE_IMAGE_URL/THUMB_URL is not a valid URL — skipping NIP-58 publish");
+            return None;
+        }
+    };
     let thumbnails = thumb_url
-        .map(|url| {
-            vec![(
-                UncheckedUrl::from(url),
-                Some(ImageDimensions::new(254, 254)),
-            )]
-        })
+        .map(|url| vec![(url, Some(ImageDimensions::new(254, 254)))])
         .unwrap_or_default();
 
     let builder = EventBuilder::define_badge(
         NIP58_DEFINITION_SLUG,
         Some(name.as_str()),
         Some(description.as_str()),
-        Some(UncheckedUrl::from(image_url)),
+        Some(image_url),
         Some(ImageDimensions::new(1024, 1024)),
         thumbnails,
     );
 
-    match builder.to_event(keys) {
+    match builder.sign_with_keys(keys) {
         Ok(ev) => Some(ev),
         Err(e) => {
             error!(error = %e, "failed to build/sign NIP-58 badge definition");
@@ -185,7 +191,7 @@ fn build_badge_definition(keys: &Keys) -> Option<Event> {
 /// `lawyer_pubkey`, referencing `definition`. Not addressable — the caller
 /// must only send this once per lawyer, ever (see the module doc).
 fn build_badge_award(keys: &Keys, definition: &Event, lawyer_pubkey: PublicKey) -> Option<Event> {
-    let builder = match EventBuilder::award_badge(definition, vec![Tag::public_key(lawyer_pubkey)])
+    let builder = match EventBuilder::award_badge(definition, [lawyer_pubkey])
     {
         Ok(b) => b,
         Err(e) => {
@@ -193,7 +199,8 @@ fn build_badge_award(keys: &Keys, definition: &Event, lawyer_pubkey: PublicKey) 
             return None;
         }
     };
-    match builder.to_event(keys) {
+    // 0.44 drops a p tag naming the signer; keep it so the award stays as 0.33 built it.
+    match builder.allow_self_tagging().sign_with_keys(keys) {
         Ok(ev) => Some(ev),
         Err(e) => {
             error!(error = %e, "failed to sign NIP-58 badge award");
@@ -341,7 +348,7 @@ pub async fn try_publish_badge(
             }
         };
         tried.insert(relay.clone());
-        match client.send_event_to([relay.as_str()], event.clone()).await {
+        match sent(client.send_event_to([relay.as_str()], &event).await) {
             Ok(_) => break (relay, reserved),
             Err(e) => {
                 let message = e.to_string();
@@ -379,17 +386,14 @@ pub async fn try_publish_badge(
             false
         } else {
             room -= 1;
-            let sent = client
-                .send_event_to([primary.as_str()], definition.clone())
-                .await
-                .is_ok();
-            if sent {
+            let ok = sent(client.send_event_to([primary.as_str()], &definition).await).is_ok();
+            if ok {
                 pacer()
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .definition_sent(&primary);
             }
-            sent
+            ok
         };
         if definition_ok {
             nip58_badge_coordinate = Some(
@@ -401,7 +405,7 @@ pub async fn try_publish_badge(
             if award_needed && room > 0 {
                 if let Some(award) = build_badge_award(&keys, &definition, lawyer_pubkey) {
                     let award_id_hex = award.id.to_hex();
-                    match client.send_event_to([primary.as_str()], award).await {
+                    match sent(client.send_event_to([primary.as_str()], &award).await) {
                         Ok(_) => nip58_award_event_id = Some(award_id_hex),
                         Err(e) => {
                             error!(error = %e, npub = lawyer_npub, "failed to publish NIP-58 badge award")
@@ -439,11 +443,9 @@ pub async fn try_publish_badge_to_relay(
 ) -> Result<(), BadgeError> {
     let keys = host_operator_keys().ok_or(BadgeError::Unconfigured)?;
     let event = build_lawyer_badge(pool, &keys, lawyer_npub, status, reviewed_override).await?;
-    client
-        .send_event_to([relay_url], event)
-        .await
+    sent(client.send_event_to([relay_url], &event).await)
         .map(|_| ())
-        .map_err(|e| BadgeError::Retryable(e.to_string()))
+        .map_err(BadgeError::Retryable)
 }
 
 /// The signed kind-30777 event for the lawyer's current state.
