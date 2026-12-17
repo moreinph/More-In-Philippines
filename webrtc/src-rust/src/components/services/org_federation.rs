@@ -22,7 +22,7 @@ use super::host_registration::{
     HostRegistration, DISCOVERY_TAG, REGISTRATION_KIND,
 };
 use super::nostr_keys::host_operator_keys;
-use super::org_relays::{publish_events, registry_relays};
+use super::org_relays::{fetch_all, publish_events, registry_relays};
 use super::site_identity::{allow_private_urls, guarded_get, verify_site_identity};
 use crate::components::errors::ApiError;
 use crate::components::structs::host_identity::HostIdentityResponse;
@@ -346,7 +346,7 @@ async fn upsert_self(pool: &PgPool, pubkey_hex: &str) -> Result<(), String> {
 // Relays
 // ---------------------------------------------------------------------------------------------
 
-async fn fetch_from_relays(filters: Vec<Filter>) -> Result<Vec<Event>, String> {
+async fn fetch_from_relays(filter: Filter) -> Result<Vec<Event>, String> {
     let relays = registry_relays();
     if relays.is_empty() {
         return Err("no relays are configured".to_string());
@@ -358,8 +358,8 @@ async fn fetch_from_relays(filters: Vec<Filter>) -> Result<Vec<Event>, String> {
         }
     }
     client.connect().await;
-    let events = client.get_events_of(filters, Some(FETCH_TIMEOUT)).await;
-    client.disconnect().await.ok();
+    let events = fetch_all(&client, filter, FETCH_TIMEOUT).await;
+    client.disconnect().await;
     events.map_err(|e| format!("could not read from the relays: {e}"))
 }
 
@@ -390,7 +390,7 @@ async fn adopt_unknown_coords(pool: &PgPool, coords: &[String]) -> Result<usize,
             .authors(authors)
             .identifiers(slugs)
             .limit(chunk.len() * 2);
-        for ev in fetch_from_relays(vec![filter]).await? {
+        for ev in fetch_from_relays(filter).await? {
             let Ok(reg) = parse_registration(&ev) else {
                 continue;
             };
@@ -562,7 +562,7 @@ async fn fetch_registration_for(
         .author(*pubkey)
         .identifier(slug)
         .limit(5);
-    for ev in fetch_from_relays(vec![filter]).await? {
+    for ev in fetch_from_relays(filter).await? {
         if let Ok(reg) = registration_for(&ev, pubkey, slug) {
             upsert_registration(pool, &reg, &ev, "relay")
                 .await
@@ -577,10 +577,10 @@ async fn fetch_registration_for(
 // ---------------------------------------------------------------------------------------------
 
 async fn sync_relays(pool: &PgPool, report: &mut SyncReport) -> Result<(), String> {
-    let regs = fetch_from_relays(vec![Filter::new()
+    let regs = fetch_from_relays(Filter::new()
         .kind(Kind::Custom(REGISTRATION_KIND))
         .hashtag(DISCOVERY_TAG)
-        .limit(MAX_REGISTRATION_EVENTS)])
+        .limit(MAX_REGISTRATION_EVENTS))
     .await?;
     for ev in &regs {
         if let Ok(reg) = parse_registration(ev) {
@@ -590,11 +590,11 @@ async fn sync_relays(pool: &PgPool, report: &mut SyncReport) -> Result<(), Strin
             report.registrations_seen += 1;
         }
     }
-    let sets = fetch_from_relays(vec![Filter::new()
+    let sets = fetch_from_relays(Filter::new()
         .kind(Kind::from(LIST_KIND as u16))
         .identifier(ORGS_SET_D)
         .hashtag(DISCOVERY_TAG)
-        .limit(MAX_REGISTRATION_EVENTS)])
+        .limit(MAX_REGISTRATION_EVENTS))
     .await?;
     let mut coords = BTreeSet::new();
     for ev in &sets {
@@ -640,7 +640,7 @@ async fn poll_peer(
     .bind(peer.id)
     .bind(event_json)
     .bind(&coords)
-    .bind(event.created_at.as_u64() as i64)
+    .bind(event.created_at.as_secs() as i64)
     .execute(pool)
     .await
     .map_err(|e| format!("could not store the peer's list: {e}"))?;

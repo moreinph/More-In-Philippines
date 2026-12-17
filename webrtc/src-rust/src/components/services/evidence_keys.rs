@@ -257,8 +257,7 @@ pub fn unwrap_from_vd(
     }
     .ok_or(EvidenceKeyError::Unconfigured)?;
     let secret = keys
-        .secret_key()
-        .map_err(|_| EvidenceKeyError::Unconfigured)?;
+        .secret_key();
     let hex_key = Zeroizing::new(
         nostr::nips::nip44::decrypt(secret, &sender, payload)
             .map_err(|_| EvidenceKeyError::Invalid)?,
@@ -304,8 +303,7 @@ pub fn wrap_to_recipient(
     recipient: &PublicKey,
 ) -> Result<String, EvidenceKeyError> {
     let secret = service_keys()?
-        .secret_key()
-        .map_err(|_| EvidenceKeyError::Unconfigured)?;
+        .secret_key();
     let hex_key = Zeroizing::new(hex::encode(file_key));
     nostr::nips::nip44::encrypt(
         secret,
@@ -403,14 +401,14 @@ mod tests {
         let lawyer = Keys::generate();
         let file_key = [3u8; KEY_LEN];
         let payload = nostr::nips::nip44::encrypt(
-            service.secret_key().unwrap(),
+            service.secret_key(),
             &lawyer.public_key(),
             hex::encode(file_key),
             nostr::nips::nip44::Version::V2,
         )
         .unwrap();
         let hex_key = nostr::nips::nip44::decrypt(
-            lawyer.secret_key().unwrap(),
+            lawyer.secret_key(),
             &service.public_key(),
             &payload,
         )
@@ -532,8 +530,8 @@ mod tests {
 
     #[test]
     fn service_version_selection() {
-        let nsec = Keys::generate().secret_key().unwrap().to_secret_hex();
-        let prev = Keys::generate().secret_key().unwrap().to_secret_hex();
+        let nsec = Keys::generate().secret_key().to_secret_hex();
+        let prev = Keys::generate().secret_key().to_secret_hex();
         let with_prev = parse_config(&vars(&[
             ("EVIDENCE_SERVICE_NSEC", &nsec),
             ("EVIDENCE_SERVICE_KEY_VERSION", "3"),
@@ -568,7 +566,7 @@ mod tests {
         let one_time = Keys::generate();
         let file_key = [5u8; KEY_LEN];
         let payload = nostr::nips::nip44::encrypt(
-            one_time.secret_key().unwrap(),
+            one_time.secret_key(),
             &service.public_key(),
             hex::encode(file_key),
             nostr::nips::nip44::Version::V2,
@@ -576,7 +574,7 @@ mod tests {
         .unwrap();
 
         let hex_key = nostr::nips::nip44::decrypt(
-            service.secret_key().unwrap(),
+            service.secret_key(),
             &one_time.public_key(),
             &payload,
         )
@@ -586,7 +584,7 @@ mod tests {
         // The wrong service key can't unwrap it.
         let other = Keys::generate();
         assert!(nostr::nips::nip44::decrypt(
-            other.secret_key().unwrap(),
+            other.secret_key(),
             &one_time.public_key(),
             &payload
         )
