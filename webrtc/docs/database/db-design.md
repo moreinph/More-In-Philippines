@@ -1,7 +1,7 @@
 # Database structure
 
 The PostgreSQL schema as it stands, table by table. Last checked against the database on
-2026-12-15, after `db/migrations/149_calendar_write_targets.sql` (146 checked on 2026-12-10).
+2026-12-16, after `db/migrations/150_calendar_source_owner.sql` (146 checked on 2026-12-10).
 
 The source of truth is `webrtc/db/schema.sql` with every `db/migrations/*.sql` replayed on top, in
 the order `webrtc/scripts/deploy-migrate.sh` uses (`sort -V`). To re-check this document after a
@@ -1153,7 +1153,7 @@ into the shared Y.js editor by the in-session document picker.
 > never moves it — the attorney portal's expiry countdown reads this to show which approved
 > forms still need saving before the retention sweep clears `form_data`.
 
-## **`calendar_sources`** - a lawyer's existing calendar, connected by link
+## **`calendar_sources`** - a user's existing calendar, connected by link
 | Column | Type | Nullable | Default |
 |---|---|---|---|
 | id | bigint | NOT NULL | nextval(seq) |
@@ -1173,7 +1173,7 @@ into the shared Y.js editor by the in-session document picker.
 | created_at | timestamptz | NOT NULL | now() |
 
 - PRIMARY KEY (id);
-- FOREIGN KEY (lawyer_id) → lawyer_profiles(user_id) ON DELETE CASCADE
+- FOREIGN KEY (lawyer_id) → users(id) ON DELETE CASCADE
 - CHECK `calendar_sources_kind_check`: kind is 'ics', 'csv' or 'json' (the reader the worker uses)
 - CHECK `calendar_sources_detail_check`: detail_level is 'busy' or 'full'
 - CHECK `calendar_sources_label_check`: label is 1 to 60 characters
@@ -1192,6 +1192,11 @@ into the shared Y.js editor by the in-session document picker.
 > last good blocks and records a short `last_error` code, never text from the source.
 > `last_attempt_at` is set when the worker claims a source, which is also how two replicas avoid
 > fetching the same one.
+>
+> `lawyer_id` is the owning user. It was a lawyer profile until migration 150; a Host or paralegal
+> can now connect a calendar too, shown to them alone in their Calendar tab and never on a
+> booking page. The column keeps its name so the previous image still runs. The worker reads
+> only sources whose owner is a lawyer, host or paralegal.
 
 ## **`external_blocks`** - busy time read from a lawyer's calendar source
 | Column | Type | Nullable | Default |

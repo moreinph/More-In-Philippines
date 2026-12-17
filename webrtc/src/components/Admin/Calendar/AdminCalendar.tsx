@@ -17,6 +17,7 @@ import { fetchLawyerResources } from "./lawyerResources";
 import { fetchParalegalResources } from "./paralegalResources";
 import {
   fetchAdminCalendarEvents,
+  fetchExternalBlocks,
   createOwnEvent,
   assignTask,
   updateAdminCalendarEvent,
@@ -24,10 +25,12 @@ import {
   updateTaskStatus,
   type AdminCalendarEventResponse,
   type CalendarWindow,
+  type ExternalBlock,
   type TaskStatus,
 } from "./adminCalendarApi";
 import { useWindowedRows } from "./useWindowedRows";
 import TaskAssignModal from "./TaskAssignModal";
+import ConnectedCalendarsDialog from "./ConnectedCalendarsDialog";
 import TaskStatusControl from "./TaskStatusControl";
 import PersonalEventModal, { type PersonalEventFormValues } from "./PersonalEventModal";
 import { getActiveAuthContext, getCurrentUserId } from "../../Utils/AuthContext";
@@ -71,6 +74,8 @@ export interface EventPalette {
   note: string;
   unavailable: string;
   booked: string;
+  /** A time from the user's own connected calendar. */
+  external: string;
 }
 
 export function useEventPalette(): EventPalette {
@@ -87,6 +92,7 @@ export function useEventPalette(): EventPalette {
     // A booking is not a warning; it was sharing amber with in-progress tasks, which made
     // the two indistinguishable in the lawyer scope.
     booked: theme.palette.primary.main,
+    external: theme.palette.text.secondary,
   }), [theme]);
 }
 
@@ -142,6 +148,7 @@ function toAppCalendarEvent(
 // Module-level, so useWindowedRows gets the same functions on every render and loads only when
 // the dates on screen change.
 const notCancelled = (rows: AdminCalendarEventResponse[]) => rows.filter((r) => r.status !== "cancelled");
+const fetchOwnExternal = (w: CalendarWindow) => fetchExternalBlocks(w);
 const fetchOwnEvents = (w: CalendarWindow) => fetchAdminCalendarEvents("own", w).then(notCancelled);
 const fetchParalegalEvents = (w: CalendarWindow) => fetchAdminCalendarEvents("all", w).then(notCancelled);
 const fetchLawyerSlots = async (w: CalendarWindow) => {
@@ -149,6 +156,10 @@ const fetchLawyerSlots = async (w: CalendarWindow) => {
     params: { from: w.start.toISOString(), to: w.end.toISOString() },
   });
   return data.filter((slot) => slot.status !== "cancelled");
+};
+const externalFailed = (err: unknown) => {
+  console.error("[AdminCalendar] Failed to load connected calendar times:", err);
+  showAlert("Could not load your connected calendars. Please refresh to try again.", "warning");
 };
 const ownEventsFailed = (err: unknown) => {
   console.error("[AdminCalendar] Failed to load own calendar:", err);
@@ -221,10 +232,21 @@ function useCreateRequest(request: number, open: () => void) {
   }, [request, open]);
 }
 
-const OwnCalendarPane: React.FC<PaneProps & { myUserId: number | null; createRequest: number }> = ({
-  myUserId, viewKey, date, onRange, onItems, agenda, createRequest,
+const OwnCalendarPane: React.FC<PaneProps & { myUserId: number | null; createRequest: number; calendarsVersion: number }> = ({
+  myUserId, viewKey, date, onRange, onItems, agenda, createRequest, calendarsVersion,
 }) => {
   const { rows, loaded, reload: load } = useWindowedRows(viewKey, date, fetchOwnEvents, ownEventsFailed);
+  const { rows: externalRows, reload: reloadExternal } = useWindowedRows(
+    viewKey, date, fetchOwnExternal, externalFailed,
+  );
+  // The dialog bumps this when a calendar is added, removed or finishes a sync.
+  const seenVersion = useRef(calendarsVersion);
+  useEffect(() => {
+    if (calendarsVersion === seenVersion.current) return;
+    seenVersion.current = calendarsVersion;
+    reloadExternal();
+  }, [calendarsVersion, reloadExternal]);
+  const [selectedExternal, setSelectedExternal] = useState<{ block: ExternalBlock; start: Date; end: Date } | null>(null);
   const { holidays, onVisibleRangeChange } = useHolidays(detectUserCountry() ?? "PH");
 
   const [selected, setSelected] = useState<{
@@ -240,7 +262,22 @@ const OwnCalendarPane: React.FC<PaneProps & { myUserId: number | null; createReq
 
   const palette = useEventPalette();
   const chip = useChipColours();
-  const events = useMemo(() => rows.map((r) => toAppCalendarEvent(r, false, palette, chip)), [rows, palette, chip]);
+  const events = useMemo(
+    () => [
+      ...rows.map((r) => toAppCalendarEvent(r, false, palette, chip)),
+      ...externalRows.map((b): AppCalendarEvent => ({
+        id: `external-${b.id}`,
+        start: b.start_time,
+        end: b.end_time,
+        title: b.title || "Busy",
+        backgroundColor: palette.external,
+        ...chip(palette.external),
+        editable: false,
+        extendedProps: { external: b },
+      })),
+    ],
+    [rows, externalRows, palette, chip],
+  );
 
   const handleSelectSlot = (start: Date, end: Date) => {
     setEditingRow(null);
@@ -256,6 +293,12 @@ const OwnCalendarPane: React.FC<PaneProps & { myUserId: number | null; createReq
   useCreateRequest(createRequest, openNewEvent);
 
   const handleEventClick = (info: AppCalendarEventClickInfo) => {
+    const block = info.extendedProps.external as ExternalBlock | undefined;
+    if (block) {
+      // From the user's own calendar: shown, never edited here.
+      setSelectedExternal({ block, start: toRealUtcDate(info.start), end: toRealUtcDate(info.end) });
+      return;
+    }
     const row = info.extendedProps.raw as AdminCalendarEventResponse;
     setSelected({ row, start: toRealUtcDate(info.start), end: toRealUtcDate(info.end) });
   };
@@ -390,6 +433,17 @@ const OwnCalendarPane: React.FC<PaneProps & { myUserId: number | null; createReq
           onEdit={isOwnPersonalEvent ? handleEditFromDetail : undefined}
           onDelete={isOwnPersonalEvent ? handleDeleteFromDetail : undefined}
           onClose={() => setSelected(null)}
+        />
+      )}
+
+      {selectedExternal && (
+        <EventDetailModal
+          open
+          title={selectedExternal.block.title || "Busy"}
+          start={selectedExternal.start}
+          end={selectedExternal.end}
+          meta={[{ label: "From", value: "Your connected calendar" }]}
+          onClose={() => setSelectedExternal(null)}
         />
       )}
 
@@ -803,6 +857,7 @@ const LEGEND_LABEL: Record<LegendKey, string> = {
   note: "Note",
   unavailable: "Unavailable",
   booked: "Booked",
+  external: "Connected calendar",
 };
 
 const TASK_LEGEND: LegendKey[] = ["pending", "inProgress", "done"];
@@ -823,7 +878,7 @@ const SCOPES: Record<Scope, {
     short: "Mine",
     views: ["monthly", "weekly", "daily"],
     defaultView: "monthly",
-    legend: ["note", "unavailable"],
+    legend: ["note", "unavailable", "external"],
     create: "+ New event",
   },
   paralegals: {
@@ -897,6 +952,9 @@ const AdminCalendarShell: React.FC<{
   const [items, setItems] = useState<AppCalendarEvent[]>([]);
   // Bumped by the create button; the open pane turns it into its own form.
   const [createRequest, setCreateRequest] = useState(0);
+  // The Connected calendars window, and a counter that tells My Calendar to read them again.
+  const [calendarsOpen, setCalendarsOpen] = useState(false);
+  const [calendarsVersion, setCalendarsVersion] = useState(0);
   const [lawyerId, setLawyerId] = useState("all");
   const [lawyers, setLawyers] = useState<{ id: string; title: string }[]>([]);
 
@@ -945,6 +1003,23 @@ const AdminCalendarShell: React.FC<{
     </Button>
   );
 
+  // My Calendar's connect button sits beside "+ New event", wherever that button is shown.
+  const calendarsButton = scope === "mine" && (
+    <Button
+      variant="outlined"
+      onClick={() => setCalendarsOpen(true)}
+      sx={{ textTransform: "none", minHeight: 44, px: 2.5, width: { xs: "100%", sm: "auto" } }}
+    >
+      Connected calendars
+    </Button>
+  );
+  const actions = scope === "mine" ? (
+    <Box sx={{ display: "flex", gap: 1, flexDirection: { xs: "column", sm: "row" } }}>
+      {calendarsButton}
+      {createButton}
+    </Box>
+  ) : createButton;
+
   const lawyerPicker = scope === "lawyers" && (
     <TextField
       select
@@ -979,7 +1054,7 @@ const AdminCalendarShell: React.FC<{
         title={title}
         eyebrow="Schedule"
         inline={false}
-        right={isMobile ? undefined : createButton || lawyerPicker || undefined}
+        right={isMobile ? undefined : actions || lawyerPicker || undefined}
       />
 
       {scopes.length > 1 && (
@@ -1103,19 +1178,26 @@ const AdminCalendarShell: React.FC<{
           border: "1px solid", borderColor: "divider", bgcolor: "background.paper",
         }}
       >
-        {scope === "mine" && <OwnCalendarPane myUserId={myUserId} createRequest={createRequest} {...paneProps} />}
+        {scope === "mine" && <OwnCalendarPane myUserId={myUserId} createRequest={createRequest} calendarsVersion={calendarsVersion} {...paneProps} />}
         {scope === "paralegals" && <ParalegalsResourceView myUserId={myUserId} createRequest={createRequest} {...paneProps} />}
         {scope === "lawyers" && <LawyersResourceView lawyerId={lawyerId} onLawyers={onLawyers} {...paneProps} />}
       </Box>
 
-      {isMobile && (createButton || lawyerPicker) && (
+      <ConnectedCalendarsDialog
+        open={calendarsOpen}
+        audience="staff"
+        onClose={() => setCalendarsOpen(false)}
+        onChange={() => setCalendarsVersion((n) => n + 1)}
+      />
+
+      {isMobile && (actions || lawyerPicker) && (
         <Box
           sx={{
             position: "sticky", bottom: 0, mt: 1.5, mx: -2, px: 2, py: 1.5,
             bgcolor: "background.default", borderTop: "1px solid", borderColor: "divider",
           }}
         >
-          {createButton || lawyerPicker}
+          {actions || lawyerPicker}
         </Box>
       )}
     </Box>

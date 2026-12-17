@@ -1579,9 +1579,9 @@ mod server_tag_tests {
     }
 
     #[test]
-    fn nothing_is_checked_when_this_instance_has_no_origin_configured() {
-        assert!(check_server_tag(&server("https://evil.example"), None, true).is_ok());
-        assert!(check_server_tag(&event_with(vec![]), None, true).is_ok());
+    fn enforcement_fails_closed_when_this_instance_has_no_origin_configured() {
+        assert!(check_server_tag(&server("https://evil.example"), None, true).is_err());
+        assert!(check_server_tag(&event_with(vec![]), None, true).is_err());
     }
 
     #[test]

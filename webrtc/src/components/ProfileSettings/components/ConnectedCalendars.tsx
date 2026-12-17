@@ -22,6 +22,11 @@ export const CALENDARS_INTRO =
   "Connect the calendar you already use. MoreInLaw checks it every few minutes, and clients can't book a time " +
   "that is already taken there. MoreInLaw only reads it; nothing is changed in your calendar.";
 
+/** For the Host and paralegals: their calendar is shown in My Calendar and blocks no booking. */
+export const STAFF_CALENDARS_INTRO =
+  "Connect the calendar you already use. MoreInLaw checks it every few minutes and shows those times in " +
+  "My Calendar. MoreInLaw only reads it; nothing is changed in your calendar.";
+
 const labelSx = {
   fontSize: "0.75rem", fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.5,
   color: "text.secondary",
@@ -64,6 +69,8 @@ interface Props {
   onChange?: () => void;
   /** The Schedule dialog already has a title and intro of its own. */
   hideIntro?: boolean;
+  /** `staff` is the Host or a paralegal: their times show in My Calendar and block no booking. */
+  audience?: "lawyer" | "staff";
 }
 
 /**
@@ -73,7 +80,8 @@ interface Props {
  * on the calendar instead of blocking any time.
  * Shared by Profile → Calendars and the Schedule page's "Add calendar" dialog.
  */
-export default function ConnectedCalendars({ onChange, hideIntro = false }: Props) {
+export default function ConnectedCalendars({ onChange, hideIntro = false, audience = "lawyer" }: Props) {
+  const staff = audience === "staff";
   const [sources, setSources] = useState<CalendarSource[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -197,7 +205,7 @@ export default function ConnectedCalendars({ onChange, hideIntro = false }: Prop
                 Connected calendars
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                {CALENDARS_INTRO}
+                {staff ? STAFF_CALENDARS_INTRO : CALENDARS_INTRO}
               </Typography>
             </Box>
           )}
@@ -372,7 +380,7 @@ export default function ConnectedCalendars({ onChange, hideIntro = false }: Prop
         <DialogTitle>Remove {removing?.label}?</DialogTitle>
         <DialogContent>
           <DialogContentText>
-            MoreInLaw will stop reading this calendar, and its times will no longer block bookings.
+            MoreInLaw will stop reading this calendar, and its times will no longer {staff ? "show in My Calendar" : "block bookings"}.
             Your calendar itself is not changed.
           </DialogContentText>
           {removeError && <Alert severity="error" sx={{ mt: 2 }}>{removeError}</Alert>}

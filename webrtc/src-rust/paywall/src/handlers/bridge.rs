@@ -499,6 +499,8 @@ pub async fn generate_bridge_payment(
             return db_error(e);
         }
     };
+    let hold = expires_at + chrono::Duration::seconds(EXPIRED_GRACE_S);
+    crate::services::onchain_watcher::hold_until(&db.pool, slot_id, client_id, hold).await;
     match get_btcpay_onchain_payment(&db.pool, id).await {
         Ok(Some(p)) => HttpResponse::Ok().json(generate_json(&p)),
         Ok(None) => db_error(sqlx::Error::RowNotFound),
