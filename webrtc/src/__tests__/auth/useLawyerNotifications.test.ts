@@ -171,6 +171,29 @@ describe('useLawyerNotifications', () => {
     expect(result.current.items[0].detail).toContain('25,000 sats');
   });
 
+  // Sweep F10: the payment watchers' notices link the Gain payment log.
+  it('tells the lawyer about money to refund and a payment that matched no booking', async () => {
+    respond([], [], [], [
+      { id: 60, notif_type: 'payment_stray', title: 'Payment to refund',
+        body: '{"client_npub":"npub1client","amount_sats":3000,"refund":true}',
+        reference_id: 140, created_at: '2026-12-17T07:10:00Z', read_at: null },
+      { id: 61, notif_type: 'payment_unmatched', title: 'Payment matched no booking',
+        body: '{"amount_sats":50000,"txid":"abc"}',
+        reference_id: 3, created_at: '2026-12-17T07:00:00Z', read_at: null },
+    ]);
+
+    const { result } = renderHook(() => useLawyerNotifications());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'notification-60', kind: 'refund', title: 'Payment to refund', href: '/admin/gain' }),
+      expect.objectContaining({ id: 'notification-61', kind: 'payment', title: 'Payment matched no booking', href: '/admin/gain' }),
+    ]));
+    const byId = Object.fromEntries(result.current.items.map((i) => [i.id, i.detail]));
+    expect(byId['notification-60']).toContain('3,000 sats');
+    expect(byId['notification-61']).toContain('50,000 sats reached your on-chain address');
+  });
+
   // Refunds are reached from the bell, on the booking page, no longer from Messages.
   it("tells the lawyer a client said where to send their refund, linking the booking", async () => {
     respond([], [], [], [{

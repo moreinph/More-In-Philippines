@@ -41,6 +41,9 @@ export const NOTIFICATION_TYPES = [
   'calendar_event_removed',
   'calendar_write_paused',
   'calendar_conflict',
+  // Sweep F10, written by the paywall's payment watchers.
+  'payment_stray',
+  'payment_unmatched',
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

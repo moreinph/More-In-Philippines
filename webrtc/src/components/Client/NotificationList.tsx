@@ -58,6 +58,8 @@ const NOTIFICATION_ICON: Record<NotificationType, SvgIconComponent> = {
   room_paid_client: MeetingRoomOutlinedIcon,
   release_available: SystemUpdateAltOutlinedIcon,
   calendar_event_removed: EventBusyOutlinedIcon,
+  payment_stray: PaidOutlinedIcon,
+  payment_unmatched: PaymentsOutlinedIcon,
   calendar_write_paused: SyncProblemOutlinedIcon,
   calendar_conflict: EventRepeatIcon,
 };

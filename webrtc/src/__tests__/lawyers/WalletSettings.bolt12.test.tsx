@@ -129,7 +129,7 @@ describe("Wallet tab: Lightning offer", () => {
   });
 
   it("save with an unreachable lawyer node still PATCHes bolt12_offer and shows the warning", async () => {
-    const reason = "The lawyer's node didn't answer. Check that it's online and has a channel.";
+    const reason = "Your node didn't answer. Check that it's online and that other nodes can reach it: a public address, or a channel to a well-connected node.";
     offerProbeReplies({ ok: false, code: "BOLT12_LAWYER_UNREACHABLE", reason });
     renderWallet();
 

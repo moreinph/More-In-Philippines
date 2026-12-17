@@ -280,8 +280,9 @@ fn start_slot_hold_sweeper(pool: sqlx::PgPool) {
         loop {
             interval.tick().await;
             match sqlx::query!(
-                "UPDATE public.lawyer_time_slots SET status = 'cancelled', updated_at = now()
-                 WHERE status = 'pending' AND reserved_until < now()"
+                "UPDATE public.lawyer_time_slots
+                    SET status = 'cancelled', updated_at = now(), lapsed_at = now()
+                  WHERE status = 'pending' AND reserved_until < now()"
             )
             .execute(&pool)
             .await

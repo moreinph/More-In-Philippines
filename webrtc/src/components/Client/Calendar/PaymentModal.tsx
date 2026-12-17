@@ -23,7 +23,7 @@ import {
 } from "./paymentsGate";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import ErrorIcon from "@mui/icons-material/Error";
-import api, { extractApiError } from "../../Utils/apiClient";
+import api, { extractApiError, extractApiErrorCode } from "../../Utils/apiClient";
 import { paywallFetch } from "../../Utils/paywallClient";
 import { isProBonoCodeFormat, normaliseProBonoCode } from "../../Utils/proBonoCode";
 import ProBonoCodeBoxes from "./ProBonoCodeBoxes";
@@ -36,7 +36,7 @@ import Bolt12PaymentView from "./Bolt12PaymentView";
 import BridgePaymentView, { type BridgeState } from "./BridgePaymentView";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 import StaticPaymentView, { type OnchainStaticInfo } from "./StaticPaymentView";
-import { PaymentPaidView } from "./PaymentOutcomeViews";
+import { PaymentPaidView, PaymentSeenView } from "./PaymentOutcomeViews";
 import { THICK_BAR } from "./paymentQrStyle";
 import { Notice, PinnedFooter } from "./paymentScreenParts";
 import { useEmbedSheetTitle } from "../../Routes/embedSheetTitle";
@@ -123,6 +123,8 @@ interface OnchainOptions { xbtpay: boolean; static: boolean; bolt12: boolean; br
 /** The 60 s price from a lawyer's bridge is fixed by the bridge, so the pay screen renews it by
  * itself for this long (dev7, 2026-12-10), then asks the client to get a new price. */
 const BRIDGE_WINDOW_MS = 150_000;
+/** The error screen's heading when a payment never got going (the usual cause). */
+const START_FAILED = "Payment didn't start";
 
 /** The pay screen's quote from a generate or status reply; null when a field is missing. */
 function bridgeFrom(d: { invoice?: string; qr_svg?: string | null; amount_sats?: number; lawyer_receives_sats?: number; bridge_fee_sats?: number; payment_hash?: string; expires_at?: string }): BridgeInvoice | null {
@@ -191,6 +193,8 @@ interface OnchainStatusResponse {
 	amount_due_sats?: number;
 	/** XBTPay only. For "lightning" `txid` is the payment hash, not a transaction. */
 	paid_via?: 'onchain' | 'lightning' | 'bridge' | null;
+	/** XBTPay: every transaction of a fee paid in more than one go (sweep F13). */
+	references?: { txid: string; amount_sats: number }[];
 	message: string;
 	expires_at: string;
 	expired: boolean;
@@ -298,6 +302,11 @@ export default function PaymentModal({
 	const [, setValidatedCodeId] = useState<number | null>(null);
 	const [verifying, setVerifying] = useState(false);
 	const [errorMessage, setErrorMessage] = useState("");
+	// The error screen's heading names what went wrong (sweep X4), never a bare "Error".
+	const [errorTitle, setErrorTitle] = useState(START_FAILED);
+	const showError = (message: string, heading: string = START_FAILED) => {
+		setErrorTitle(heading); setErrorMessage(message); setStep("error");
+	};
 	const [successMessage, setSuccessMessage] = useState("");
 	// REMOVED: isBlocked, closeTimer states
 	const [agreeToTerms, setAgreeToTerms] = useState(false);
@@ -309,8 +318,11 @@ export default function PaymentModal({
 	// On-chain staged progress (mirrors the previous OnchainPaymentModal's
     const [slotProblem, setSlotProblem] = useState<'taken' | 'expired' | null>(null);
 	// waiting → detected → confirmed feedback instead of a bare spinner).
-	const [onchainStatus, setOnchainStatus] = useState<'waiting' | 'confirming' | 'settled'>('waiting');
+	// 'seen': an XBTPay payment in the mempool, not yet confirmed. Nothing is booked: the time is
+	// held until XBTPay counts it paid at 1 confirmation (sweep X2/X3).
+	const [onchainStatus, setOnchainStatus] = useState<'waiting' | 'seen' | 'confirming' | 'settled'>('waiting');
 	const [onchainTxid, setOnchainTxid] = useState<string | null>(null);
+	const [onchainRefs, setOnchainRefs] = useState<{ txid: string; amountSats: number }[]>([]);
 	const [onchainAmountSats, setOnchainAmountSats] = useState<number | null>(null);
 	// Guards the one-time 0-conf booking + lawyer DM so repeated polls don't duplicate it.
 	const onchainBookedRef = useRef(false);
@@ -592,8 +604,7 @@ export default function PaymentModal({
 
         setTimeout(() => handleClose(), 10000);
         } catch (error) {
-        setErrorMessage(extractApiError(error));
-        setStep('error');
+        showError(extractApiError(error), "Code not applied");
         }
     };
 
@@ -713,8 +724,7 @@ export default function PaymentModal({
                 payment_method: isOnchain ? "onchain" : "lightning",
             });
             if (res.data?.status === "already_booked") {
-                setErrorMessage("You've already booked this time slot.");
-                setStep("error"); return;
+                showError("You've already booked this time slot.", "Already booked"); return;
             }
             holdIdRef.current = typeof res.data?.id === "number" ? res.data.id : null;
             holdTakenRef.current = true;
@@ -723,8 +733,7 @@ export default function PaymentModal({
             if (status === 409) { setSlotProblem("taken"); setStep("slot-unavailable"); return; }
             if (status === 400) { setSlotProblem("expired"); setStep("slot-unavailable"); return; }
             console.error("reserve_slot failed:", err);
-            setErrorMessage("Failed to reserve this slot. Please try again.");
-            setStep("error");
+            showError("Failed to reserve this slot. Please try again.");
             releaseHold();
             onSlotReleased?.();
             return;
@@ -773,7 +782,18 @@ export default function PaymentModal({
                 // 409 → the hold lapsed and someone else took the slot. The payment is real,
                 // so keep polling it to settlement but tell the user their slot is gone.
                 const status = axios.isAxiosError(e) ? e.response?.status : undefined;
-                if (status === 409) { setSlotProblem('taken'); setStep('slot-unavailable'); }
+                const code = extractApiErrorCode(e);
+                // Sweep F18: the paywall's watcher booked this payment first (the page was
+                // open), or already turned it into a refund. Neither is a slot someone took.
+                if (code === 'PAYMENT_ALREADY_BOOKED') {
+                    confirmedRef.current = true;
+                    updatePendingPayment(lawyerId, { booked: true });
+                } else if (code === 'PAYMENT_NOT_FOR_THIS_BOOKING') {
+                    stopOnchainPoll();
+                    clearPendingPayment(lawyerId);
+                    showError(extractApiError(e), "Payment arrived late");
+                }
+                else if (status === 409) { setSlotProblem('taken'); setStep('slot-unavailable'); }
                 // 400 → the backend hasn't recorded the payment as seen yet. Let the next
                 // poll try again rather than leaving the slot unbooked.
                 else if (status === 400) { onchainBookedRef.current = false; }
@@ -817,7 +837,7 @@ export default function PaymentModal({
                     stopOnchainPoll();
                     clearPendingPayment(lawyerId);
                     if (s.status === 'refunded') setBridgeState('refunded');
-                    else { setErrorMessage("The lawyer's bridge couldn't complete this payment. Try again or choose another way to pay."); setStep('error'); }
+                    else showError("The lawyer's bridge couldn't complete this payment. Try again or choose another way to pay.", "Payment didn't complete");
                     paymentStartedRef.current = false;
                     releaseHold();
                     onSlotReleased?.();
@@ -849,11 +869,17 @@ export default function PaymentModal({
             if (s.txid) {
                 // Transaction detected — BTCPay has seen it (may still be 0-conf).
                 setOnchainTxid(s.txid);
+                if (Array.isArray(s.references)) setOnchainRefs(s.references.map((r) => ({ txid: r.txid, amountSats: r.amount_sats })));
                 // A receipt-checked offer payment reads "lightning" on the server, like XBTPay's.
                 setOnchainPaidVia(s.mode === 'bolt12' ? 'bolt12' : s.mode === 'bridge' ? 'bridge' : s.paid_via ?? null);
                 // For the bridge, amount_received_sats is what the lawyer got in XBT; the client paid the quote.
                 if (s.mode === 'bridge' && typeof s.amount_sats === 'number') setOnchainAmountSats(s.amount_sats);
                 else if (typeof s.amount_received_sats === 'number') setOnchainAmountSats(s.amount_received_sats);
+                // XBTPay seen but not paid: a mempool payment can still be replaced, so it books
+                // nothing yet; the server refuses it too (sweep X2/X3). The static route has its
+                // own watcher, which confirms a booking made on sight only once the payment is.
+                const xbtpay = !onchainStaticRef.current && s.mode !== 'bolt12' && s.mode !== 'bridge';
+                if (xbtpay && s.paid !== true) { setOnchainStatus('seen'); return; }
                 await completeOnchainBooking();
                 if (s.paid === true) {
                     setOnchainStatus('settled');
@@ -873,10 +899,9 @@ export default function PaymentModal({
                 releaseHold();
                 onSlotReleased?.();
                 const arrived = s.amount_received_sats ?? 0;
-                setErrorMessage(arrived > 0
+                showError(arrived > 0
                     ? `This invoice expired. ${arrived.toLocaleString()} sats reached the lawyer's XBTPay store; contact the lawyer about them.`
-                    : "Payment expired before any transaction was detected.");
-                setStep('error');
+                    : "Payment expired before any transaction was detected.", "Payment expired");
             } else {
                 setOnchainStatus('waiting');
             }
@@ -974,7 +999,7 @@ export default function PaymentModal({
 
         startOnchainPoll(data.id);
     } catch (e) {
-        setErrorMessage(e instanceof Error ? e.message : "Failed to start checkout"); setStep('error');
+        showError(e instanceof Error ? e.message : "Failed to start checkout");
         // No payment exists, so nothing can claim the slot: free it for another way to pay (F6).
         releaseHold();
         onSlotReleased?.();
@@ -1010,8 +1035,7 @@ export default function PaymentModal({
             showBridgeQuote(data.id, invoice);
         } catch (e) {
             clearPendingPayment(lawyerId);
-            setErrorMessage(e instanceof Error ? e.message : "The lawyer's bridge didn't give a new price.");
-            setStep('error');
+            showError(e instanceof Error ? e.message : "The lawyer's bridge didn't give a new price.");
         }
     };
 
@@ -1045,12 +1069,14 @@ export default function PaymentModal({
     const paymentSettled = step === "onchain-wait" && onchainStatus === "settled";
 
     const title =
-        step === "payment-choice" ? "Choose booking method"
+        step === "error" ? errorTitle
+        : step === "payment-choice" ? "Choose booking method"
         : step === "btcpay-method" ? "Choose how to pay"
         : awaitingPayment && payingByOffer ? "Pay with Lightning"
         : awaitingPayment && payingByBridge ? "Pay in BTC"
         : awaitingPayment && xbtpayInvoice ? "Pay with XBTPay"
         : awaitingPayment && onchainStatic ? "Send from your wallet"
+: step === "onchain-wait" && onchainStatus === "seen" ? "Payment seen"
         : step === "onchain-wait" && onchainStatus === "confirming" ? "Payment sent"
         : step === "slot-unavailable" ? "Time slot unavailable"
         : step === "terms" ? "Consultation agreement"
@@ -1084,14 +1110,14 @@ export default function PaymentModal({
         : step === "onchain-wait" && payingByOffer ? "Pay in Bitcoin · Lightning offer"
         : step === "onchain-wait" && payingByBridge ? "Pay in Bitcoin · BTC → XBT"
         : awaitingPayment && xbtpayInvoice ? "Pay in Bitcoin · XBTPay"
-        : awaitingPayment && onchainStatic ? "Pay in Bitcoin · Your wallet"
+        : awaitingPayment && onchainStatic ? "Pay in Bitcoin · Your XBT wallet"
         : step === "terms" ? "Pay in Bitcoin · Review terms"
         : step === "probono-auto" ? "Applying your pro bono code"
         : step === "probono-entry" ? "Redeem Pro Bono Code"
         : step === "lightning" ? "Pay in Bitcoin · Lightning"
         : step === "onchain-wait" ? "Pay in Bitcoin · On-chain"
         : step === "slot-unavailable" ? "Slot no longer available"
-        : step === "error" ? "Something went wrong"
+        : step === "error" ? (isProBono ? "Pro bono booking" : "Pay in Bitcoin")
         : "Booking Confirmed";
 
     const maxWidth = step === "onchain-wait" && (onchainStatic || xbtpayInvoice || bolt12Invoice || bridgeInvoice) ? "md"
@@ -1105,6 +1131,12 @@ export default function PaymentModal({
         }
         handleClose();
     };
+
+    // Why a crossed-out way to pay can't be picked, under its card (sweep C1). The bridge gives its
+    // own reason from the server; the others are off because the lawyer hasn't set them up.
+    const notSetUpNote = (
+        <Typography variant="body2" color="text.secondary" sx={{ px: 0.5 }}>The lawyer hasn&apos;t set this up.</Typography>
+    );
 
     const body = (
         <>
@@ -1167,8 +1199,8 @@ export default function PaymentModal({
                     checked={chosenCover === "bitcoin"} onPick={() => setCoverChoice("bitcoin")}
                     notSetUp={noBitcoinRoute}
                     icon={<CurrencyBitcoinIcon aria-hidden color="warning" sx={{ fontSize: 20 }} />}
-                    title="Payment Mode in Bitcoin" about="Pay in Bitcoin — settled securely on BTC Pay Server."
-                    points={["Self-hosted, no middleman", "Secure hosted checkout", "No processing fees"]}
+                    title="Pay in Bitcoin (XBT)" about="Straight to the lawyer: Lightning offer, XBTPay or their own XBT address."
+                    points={["Self-hosted, no middleman", "Paid straight to the lawyer", "No processing fees"]}
                     outsideNote={noBitcoinRoute && (
                         <Notice tone="warning" info>This lawyer hasn&apos;t set up Bitcoin payments yet.</Notice>
                     )}
@@ -1229,6 +1261,7 @@ export default function PaymentModal({
                     about={phoneChoice ? "Straight to the lawyer's node. Your wallet gives you a receipt."
                         : "Pay straight to the lawyer's own node from a Lightning Fork wallet."}
                     points={["Confirmed in seconds", "Your wallet gives you a receipt"]}
+                    outsideNote={!onchainOptions.bolt12 && notSetUpNote}
                 />
                 <MethodCard
                     name="bitcoin-method"
@@ -1240,6 +1273,7 @@ export default function PaymentModal({
                     about={phoneChoice ? "On-chain through the lawyer's XBTPay store."
                         : "Pay on-chain through the lawyer's own XBTPay store."}
                     points={["A wallet that holds XBT", "An address made for your booking"]}
+                    outsideNote={!onchainOptions.xbtpay && notSetUpNote}
                 />
                 <MethodCard
                     name="bitcoin-method"
@@ -1251,9 +1285,9 @@ export default function PaymentModal({
                     about={phoneChoice ? "Pay BTC over Lightning. The lawyer's bridge pays them XBT."
                         : "Pay in BTC over Lightning. The lawyer's own bridge turns it into XBT and pays the lawyer."}
                     points={["Any Bitcoin Lightning wallet", "A small bridge fee on top"]}
-                    outsideNote={!onchainOptions.bridge && onchainOptions.bridgeReason && (
+                    outsideNote={!onchainOptions.bridge && (onchainOptions.bridgeReason ? (
                         <Typography variant="body2" color="text.secondary" sx={{ px: 0.5 }}>{onchainOptions.bridgeReason}</Typography>
-                    )}
+                    ) : notSetUpNote)}
                 />
                 <MethodCard
                     name="bitcoin-method"
@@ -1261,15 +1295,16 @@ export default function PaymentModal({
                     notSetUp={!onchainOptions.static}
                     icon={<CurrencyBitcoinIcon aria-hidden color="primary" sx={{ fontSize: 20 }} />}
                     compact={compact}
-                    title="Your own Bitcoin wallet"
+                    title="Your own XBT wallet"
                     about={phoneChoice ? "On-chain to the lawyer's address. You have 24 hours to pay."
                         : compact ? "Send on-chain straight to the lawyer's address. You have 24 hours to pay."
                         : "Send on-chain straight to the lawyer's address."}
-                    points={["Scan a QR code or copy the address", "24 hours to pay"]}
+                    points={["A wallet that holds XBT", "Scan a QR code or copy the address", "24 hours to pay"]}
+                    outsideNote={!onchainOptions.static && notSetUpNote}
                 />
                 </Box>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 2.5, lineHeight: 1.5 }}>
-                    An option is greyed out and crossed out if the lawyer hasn&apos;t set it up.
+                    A crossed-out option says why it can&apos;t be used right now.
                 </Typography>
                 </Box>
                 )}
@@ -1420,7 +1455,7 @@ export default function PaymentModal({
                 }
                 onInvoiceCreated={onLightningInvoice}
                 onPaid={onLightningPaid}
-                onError={(m) => { setErrorMessage(m); setStep("error"); }}
+                onError={(m) => showError(m)}
                 onBack={() => {
                     paymentStartedRef.current = false;
                     void releaseHold(); // frees the slot
@@ -1480,18 +1515,25 @@ export default function PaymentModal({
                 </>
                 )}
 
+                {onchainStatus === "seen" && (
+                <PaymentSeenView
+                    when={[bookingWhen, bookingTime].filter(Boolean).join(" · ")}
+                    amountSats={onchainAmountSats} reference={onchainTxid}
+                    onDone={handleClose}
+                />
+                )}
                 {onchainStatus === "confirming" && (
                 <PaymentPaidView
                     confirming
                     when={[bookingWhen, bookingTime].filter(Boolean).join(" · ")}
-                    amountSats={onchainAmountSats} paidVia={onchainPaidVia} reference={onchainTxid}
+                    amountSats={onchainAmountSats} paidVia={onchainPaidVia} reference={onchainTxid} references={onchainRefs}
                     onDone={finishOnchain}
                 />
                 )}
                 {onchainStatus === "settled" && (
                 <PaymentPaidView
                     when={[bookingWhen, bookingTime].filter(Boolean).join(" · ")}
-                    amountSats={onchainAmountSats} paidVia={onchainPaidVia} reference={onchainTxid}
+                    amountSats={onchainAmountSats} paidVia={onchainPaidVia} reference={onchainTxid} references={onchainRefs}
                     onDone={finishOnchain}
                 />
                 )}
@@ -1527,7 +1569,10 @@ export default function PaymentModal({
             {step === "error" && (
             <Box sx={{ textAlign: "center", py: 4 }}>
                 <ErrorIcon color="error" sx={{ fontSize: 64, mb: 1 }} />
-                <Typography variant="h6" color="error" sx={{ mb: 1 }}>Error</Typography>
+                {/* The dialog header and the phone's sheet bar already carry the title. */}
+                {embedded && !phoneChoice && (
+                <Typography variant="h6" color="error" sx={{ mb: 1 }}>{errorTitle}</Typography>
+                )}
                 <Typography color="text.secondary" sx={{ whiteSpace: "pre-line", mb: 3 }}>{errorMessage}</Typography>
                 <Divider sx={{ mb: 2 }} />
                 <Stack spacing={1}>

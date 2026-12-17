@@ -200,6 +200,34 @@ pub async fn update_payment_settings(
                 "code": "INVALID_ONCHAIN_ADDRESS",
                 "details": {}
             }));
+        } // Sweep F5: an address XBTPay already used for this lawyer belongs to the XBTPay wallet.
+          // Sharing it would let one payment count for both routes, so the static route needs a
+          // wallet of its own.
+        let xbtpay_used: Result<bool, sqlx::Error> = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM btcpay_onchain_payments
+                             WHERE lawyer_id = $1 AND address = $2 AND watch_status IS NULL)",
+        )
+        .bind(claims.user_id)
+        .bind(a)
+        .fetch_one(pool.get_ref())
+        .await;
+        match xbtpay_used {
+            Ok(false) => {}
+            Ok(true) => {
+                return HttpResponse::BadRequest().json(serde_json::json!({
+                    "error": ONCHAIN_ADDRESS_IS_XBTPAY_MSG,
+                    "code": "ONCHAIN_ADDRESS_IS_XBTPAY",
+                    "details": {}
+                }));
+            }
+            Err(e) => {
+                error!(error = ?e, "failed to check the static address against XBTPay's");
+                return HttpResponse::InternalServerError().json(serde_json::json!({
+                    "error": "Internal server error",
+                    "code": "INTERNAL_ERROR",
+                    "details": {}
+                }));
+            }
         }
     }
 
@@ -750,6 +778,9 @@ pub async fn reject_request(
 
     Ok(HttpResponse::Ok().json(serde_json::json!({ "message": "Rejected" })))
 }
+
+/// Why a static address from the XBTPay wallet is refused (sweep F5).
+const ONCHAIN_ADDRESS_IS_XBTPAY_MSG: &str = "XBTPay has already used this address for one of your payments, so it belongs to your XBTPay wallet. Use a separate wallet for this address, such as a new Shrike wallet.";
 
 /// Checks a lawyer's on-chain address against ONCHAIN_NETWORK, the same setting the paywall
 /// reads. See `check_onchain_address`.

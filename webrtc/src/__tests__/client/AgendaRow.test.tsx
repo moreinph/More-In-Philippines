@@ -142,6 +142,18 @@ describe('AgendaRow', () => {
     expect(screen.getByText('Reschedule requested')).toBeInTheDocument();
   });
 
+  // Sweep F17: the website showed a hold that ran out unpaid as a plain "Cancelled".
+  it('says a hold that ran out unpaid expired', () => {
+    renderRow({ status: 'cancelled', lapsed: true });
+    expect(screen.getByText('Expired · not paid')).toBeInTheDocument();
+  });
+
+  it('shows the refund, not "not paid", for a hold paid after it ran out', () => {
+    renderRow({ status: 'cancelled', lapsed: true, pendingRefund: refund() });
+    expect(screen.getByText('Cancelled · refund pending')).toBeInTheDocument();
+    expect(screen.queryByText('Expired · not paid')).not.toBeInTheDocument();
+  });
+
   it('says refunded once the refund is settled', () => {
     renderRow({ status: 'cancelled', pendingRefund: refund({ status: 'settled', relayed: false }) });
     expect(screen.getByText('Cancelled · refunded')).toBeInTheDocument();

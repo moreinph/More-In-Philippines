@@ -114,6 +114,16 @@ describe('RefundPayPanel', () => {
     expect(document.body.textContent).not.toMatch(/network/i);
   });
 
+  // Wording round (X8/S6): the heading no longer says "owed" once it's sent.
+  it('heads a sent refund Refund sent, and an open one Refund owed', () => {
+    const { unmount } = renderPanel();
+    expect(screen.getByText('Refund owed')).toBeInTheDocument();
+    unmount();
+    renderPanel({ status: 'settled', settled_at: '2026-11-12T10:00:00Z' });
+    expect(screen.getByText('Refund sent')).toBeInTheDocument();
+    expect(screen.queryByText('Refund owed')).not.toBeInTheDocument();
+  });
+
   it('says Refunded with the transaction once the network confirmed it', () => {
     renderPanel({ status: 'settled', refund_txid: TXID, settled_at: '2026-11-12T15:02:00Z' });
     expect(screen.getByText('Refunded.')).toBeInTheDocument();

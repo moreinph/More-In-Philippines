@@ -115,6 +115,21 @@ async fn main() -> std::io::Result<()> {
             }
         });
     }
+    // XBTPay payments, watched from the server (sweep F10): books a paid payment whose tab
+    // closed, and records money that can't book with a refund for the client. With no open
+    // XBTPay payment a pass is one empty query.
+    {
+        let (db_clone, config_clone) = (db.clone(), config.clone());
+        tokio::spawn(async move {
+            loop {
+                eprintln!("[xbtpay watcher] task started");
+                services::xbtpay_watcher::xbtpay_watcher(db_clone.clone(), config_clone.clone())
+                    .await;
+                eprintln!("[xbtpay watcher] task exited unexpectedly — restarting in 5s");
+                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+            }
+        });
+    }
     let bridge_cache = web::Data::new(handlers::bridge::BridgeInfoCache::default());
 
     let use_https = std::env::var("USE_HTTPS").unwrap_or_else(|_| "true".to_string()) == "true";
@@ -183,6 +198,7 @@ fn configure_routes(cfg: &mut web::ServiceConfig) {
         .service(btcpay_onchain::check_onchain_payment)
         .service(btcpay_onchain::get_user_onchain_payments)
         .service(btcpay_onchain::get_client_payments)
+        .service(btcpay_onchain::get_lawyer_payments)
         .service(btcpay_onchain::probe_btcpay)
         .service(btcpay_onchain::get_onchain_options)
         .service(bolt12::probe_bolt12_offer)

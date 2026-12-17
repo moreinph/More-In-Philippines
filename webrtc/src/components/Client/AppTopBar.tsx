@@ -284,6 +284,7 @@ export default function AppTopBar({ activeTab }: { activeTab: ClientTab }) {
         // client back into it reads as the app not having registered the rejection.
         break;
       case 'refund_pending':
+      case 'payment_stray':
       case 'refund_settled':
       case 'refund_marked_paid':
       case 'refund_seen':

@@ -1,5 +1,5 @@
 /**
- * The "Choose how to pay" step: an XBTPay card and a "Your own Bitcoin wallet" card, each
+ * The "Choose how to pay" step: an XBTPay card and a "Your own XBT wallet" card, each
  * greyed out unless /onchain-options says that route works for this lawyer, and the card
  * selected when Continue is pressed is the `method` the paywall is asked for.
  */
@@ -68,7 +68,7 @@ function answerBolt12(generate: () => Promise<unknown>) {
 
 async function openMethodChoice(over: Record<string, unknown> = {}) {
   renderModal(over);
-  fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+  fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 }
 
@@ -77,7 +77,7 @@ const generateBody = () => {
   return call ? JSON.parse((call[1] as { body: string }).body) : null;
 };
 
-const WALLET = "Your own Bitcoin wallet";
+const WALLET = "Your own XBT wallet";
 const radio = (name: RegExp) => screen.findByRole("radio", { name });
 
 async function continueToPayment() {
@@ -105,20 +105,24 @@ describe("Pay in Bitcoin · choose how to pay", () => {
     answerWith({ xbtpay: true, static: false });
     await openMethodChoice();
     expect(await radio(/XBTPay/)).toBeChecked();
-    expect(await radio(/Your own Bitcoin wallet/)).toBeDisabled();
+    expect(await radio(/Your own XBT wallet/)).toBeDisabled();
     expect(screen.getByText(WALLET)).toHaveStyle({ textDecoration: "line-through" });
     expect(screen.getByText("XBTPay")).not.toHaveStyle({ textDecoration: "line-through" });
-    fireEvent.click(await radio(/Your own Bitcoin wallet/));
+    fireEvent.click(await radio(/Your own XBT wallet/));
     expect(await radio(/XBTPay/)).toBeChecked();
   });
 
   it("greys out the XBTPay card when only static is available", async () => {
     answerWith({ xbtpay: false, static: true });
     await openMethodChoice();
-    expect(await radio(/Your own Bitcoin wallet/)).toBeChecked();
+    expect(await radio(/Your own XBT wallet/)).toBeChecked();
     expect(await radio(/XBTPay/)).toBeDisabled();
     expect(screen.getByText("XBTPay")).toHaveStyle({ textDecoration: "line-through" });
     expect(screen.getByText(WALLET)).not.toHaveStyle({ textDecoration: "line-through" });
+    // Sweep C1: the crossed-out card says why, unstruck.
+    const reasons = screen.getAllByText("The lawyer hasn't set this up.");
+    expect(reasons.length).toBeGreaterThan(0);
+    expect(reasons[0]).not.toHaveStyle({ textDecoration: "line-through" });
   });
 
   it("shows both cards when both are available, and no LNURL card", async () => {
@@ -127,7 +131,7 @@ describe("Pay in Bitcoin · choose how to pay", () => {
     expect(await screen.findByText("XBTPay")).toBeInTheDocument();
     expect(screen.getByText(WALLET)).toBeInTheDocument();
     expect(screen.queryByText("LNURL")).not.toBeInTheDocument();
-    expect(screen.getByText("An option is greyed out and crossed out if the lawyer hasn't set it up.")).toBeInTheDocument();
+    expect(screen.getByText("A crossed-out option says why it can't be used right now.")).toBeInTheDocument();
   });
 
   // Reached only when the first step could not check the lawyer's options, so Bitcoin stayed open.
@@ -140,7 +144,7 @@ describe("Pay in Bitcoin · choose how to pay", () => {
     });
     await openMethodChoice();
     expect(await radio(/XBTPay/)).toBeDisabled();
-    expect(await radio(/Your own Bitcoin wallet/)).toBeDisabled();
+    expect(await radio(/Your own XBT wallet/)).toBeDisabled();
     expect(screen.getByText(/hasn't set up a way to receive Bitcoin payments/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
   });
@@ -155,13 +159,13 @@ describe("Pay in Bitcoin · choose how to pay", () => {
     answerWith({ xbtpay: true, static: true });
     await openMethodChoice();
     expect(await radio(/XBTPay/)).toBeChecked();
-    expect(await radio(/Your own Bitcoin wallet/)).not.toBeChecked();
+    expect(await radio(/Your own XBT wallet/)).not.toBeChecked();
   });
 
   it("preselects the own-wallet card when it is the only one", async () => {
     answerWith({ xbtpay: false, static: true });
     await openMethodChoice();
-    expect(await radio(/Your own Bitcoin wallet/)).toBeChecked();
+    expect(await radio(/Your own XBT wallet/)).toBeChecked();
   });
 
   it('sends method "xbtpay" when Continue is pressed on the preselected XBTPay card', async () => {
@@ -174,7 +178,7 @@ describe("Pay in Bitcoin · choose how to pay", () => {
   it('sends method "static" when the own-wallet card was selected', async () => {
     answerWith({ xbtpay: true, static: true });
     await openMethodChoice();
-    fireEvent.click(await radio(/Your own Bitcoin wallet/));
+    fireEvent.click(await radio(/Your own XBT wallet/));
     await continueToPayment();
     expect(generateBody()).toMatchObject({ lawyer_id: 7, method: "static" });
   });
@@ -206,7 +210,7 @@ describe("Pay in Bitcoin · choose how to pay", () => {
     answerWith({ xbtpay: true, static: true, bolt12: true });
     await openMethodChoice();
     expect(await screen.findByText("Pay on-chain through the lawyer's own XBTPay store.")).toBeInTheDocument();
-    expect(screen.getByText("A wallet that holds XBT")).toBeInTheDocument();
+    expect(screen.getAllByText("A wallet that holds XBT")).toHaveLength(2); // XBTPay and your own XBT wallet
     expect(screen.getByText("An address made for your booking")).toBeInTheDocument();
     expect(screen.queryByText("Lightning, confirmed in seconds")).not.toBeInTheDocument();
   });
@@ -251,7 +255,7 @@ describe("Pay in Bitcoin · choose how to pay", () => {
   it("names the dialog as the design does", async () => {
     answerWith({ xbtpay: true, static: true });
     renderModal({ embedded: false });
-    fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+    fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByText("Choose how to pay")).toBeInTheDocument();
   });
@@ -293,7 +297,7 @@ describe("Pay in Bitcoin · choose how to pay, on a phone", () => {
     expect(screen.getByRole("radio", { name: /Pay for this consult/ })).not.toContainElement(warning);
     expect(warning.closest('[role="status"]')).not.toBeNull();
     expect(screen.getByText("Pay for this consult")).toHaveStyle({ textDecoration: "line-through" });
-    expect(screen.getByText("Pay in Bitcoin.")).toHaveStyle({ textDecoration: "line-through" });
+    expect(screen.getByText("Pay in Bitcoin (XBT).")).toHaveStyle({ textDecoration: "line-through" });
   });
 
   it("does not cross out Pay for this consult when the lawyer can be paid", async () => {
@@ -312,6 +316,6 @@ describe("Pay in Bitcoin · choose how to pay, on a phone", () => {
 
   it("still shows the bullet points on desktop", async () => {
     await openMethodChoice();
-    expect(await screen.findByText("A wallet that holds XBT")).toBeInTheDocument();
+    expect(await screen.findAllByText("A wallet that holds XBT")).toHaveLength(2);
   });
 });

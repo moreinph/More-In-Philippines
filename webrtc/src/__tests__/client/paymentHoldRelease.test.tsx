@@ -75,7 +75,7 @@ const poll = () => act(async () => { await jest.advanceTimersByTimeAsync(5000); 
 
 async function proceedToPayment(over: Record<string, unknown> = {}) {
   const view = renderModal(over);
-  fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+  fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await clickContinue();
   fireEvent.click(await screen.findByRole("checkbox"));
@@ -179,5 +179,37 @@ describe("the dialog version (calendar)", () => {
     expect(await screen.findByText("The payment node is temporarily unavailable.")).toBeInTheDocument();
     await waitFor(() => expect(calls("/db_api/release_slot")).toHaveLength(1));
     expect(screen.getByRole("button", { name: "Choose another way to pay" })).toBeInTheDocument();
+  });
+});
+
+describe("the error screen names what went wrong (sweep X4)", () => {
+  const noGenericTitle = () => {
+    expect(screen.queryByText("Something went wrong")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Error$/)).not.toBeInTheDocument();
+  };
+
+  it("says the payment didn't start when the start fails", async () => {
+    await proceedToPayment();
+    await screen.findByText("The payment node is temporarily unavailable.");
+    expect(screen.getByText("Payment didn't start")).toBeInTheDocument();
+    noGenericTitle();
+  });
+
+  it("says the payment expired when the invoice runs out", async () => {
+    generateFails = false;
+    await proceedToPayment();
+    await screen.findByTestId("chain-qr");
+    status = { ...status, status: "expired", expired: true };
+    await poll();
+    await screen.findByText("Payment expired before any transaction was detected.");
+    expect(screen.getByText("Payment expired")).toBeInTheDocument();
+    noGenericTitle();
+  });
+
+  it("names it in the dialog version too", async () => {
+    await proceedToPayment({ embedded: false });
+    await screen.findByText("The payment node is temporarily unavailable.");
+    expect(screen.getByText("Payment didn't start")).toBeInTheDocument();
+    noGenericTitle();
   });
 });

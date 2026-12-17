@@ -216,7 +216,7 @@ function DestinationForm({
             }}
           />
           <Alert id={warnId} severity="warning" icon={<WarningAmberOutlinedIcon fontSize="small" />} sx={{ mt: 1 }}>
-            Check it carefully. MoreInLaw passes this to your lawyer exactly as typed and does not check it; your lawyer's wallet will.
+            Check it carefully. MoreInLaw only catches typos; your lawyer sends to exactly what you paste.
           </Alert>
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, pt: 2, borderTop: '1px solid', borderColor: 'divider' }}>

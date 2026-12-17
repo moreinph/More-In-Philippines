@@ -57,6 +57,8 @@ const RELEVANT_NOTIF_TYPES = new Set([
   "calendar_event_removed",
   "calendar_write_paused",
   "calendar_conflict",
+  "payment_stray",
+  "payment_unmatched",
 ]);
 
 export interface LawyerNotification {
@@ -179,8 +181,24 @@ export function useLawyerNotifications() {
           slotId != null ? `/admin/bookings/${slotId}` : "/admin/dashboard";
         // refund_confirmed is referenced by the refund id; the other refund notices by the booking.
         const refundSlot = n.notif_type === "refund_confirmed" ? parsedBody.slot_id : n.reference_id;
+        const sats = typeof parsedBody.amount_sats === "number" ? `${parsedBody.amount_sats.toLocaleString("en-US")} sats` : null;
         const [kind, title, detail, href]: [LawyerNotificationKind, string, string, string] =
-          n.notif_type === "calendar_event_removed"
+          // Sweep F10: money the payment watchers couldn't tie to a booking; the Gain log lists it.
+          n.notif_type === "payment_stray"
+            ? [
+                "refund",
+                "Payment to refund",
+                `A client's payment${sats ? ` of ${sats}` : ""} reached you but couldn't book a time. Refund it once they say where to send it.`,
+                "/admin/gain",
+              ]
+            : n.notif_type === "payment_unmatched"
+            ? [
+                "payment",
+                "Payment matched no booking",
+                `${sats ?? "A payment"} reached your on-chain address but matched no booking. Refund whoever asks about it.`,
+                "/admin/gain",
+              ]
+            : n.notif_type === "calendar_event_removed"
             // The booking is untouched; its page is where it can be cancelled if that was meant.
             ? [
                 "calendar",

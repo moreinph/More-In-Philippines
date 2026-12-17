@@ -14,30 +14,12 @@ async fn init_test_db() -> Pool<Postgres> {
         .await
         .expect("failed to connect to database");
 
-    // Ensure the invoices table exists with the same schema as the app
+    // A session-scoped copy of the real table (one connection, so every query sees it): the
+    // test never writes real rows, has no foreign keys to satisfy, and can't fall behind the
+    // schema the way a hand-written column list did when a migration dropped platform_wallet.
     sqlx::query(
         r#"
-        CREATE TABLE IF NOT EXISTS invoices (
-            id SERIAL PRIMARY KEY,
-            lawyer_id INTEGER NOT NULL,
-            lawyer_wallet TEXT NOT NULL,
-            platform_wallet TEXT NOT NULL,
-            user_invoice TEXT NOT NULL,
-            user_payment_hash TEXT NOT NULL,
-            consultation_fee_sats INTEGER NOT NULL,
-            platform_fee_sats INTEGER NOT NULL,
-            amount_forwarded_to_lawyer_sats INTEGER NOT NULL,
-            total_amount_sats INTEGER NOT NULL,
-            paid BOOLEAN DEFAULT FALSE,
-            forwarded_to_lawyer BOOLEAN DEFAULT FALSE,
-            lawyer_invoice TEXT,
-            lawyer_payment_hash TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            paid_at TIMESTAMP,
-            forwarded_at TIMESTAMP,
-            verification_attempts INTEGER DEFAULT 0,
-            forward_error TEXT
-        )
+        CREATE TEMP TABLE IF NOT EXISTS invoices (LIKE public.invoices INCLUDING DEFAULTS)
         "#,
     )
     .execute(&pool)
@@ -51,21 +33,21 @@ async fn init_test_db() -> Pool<Postgres> {
 async fn check_expiration_marks_old_invoice_as_expired() {
     let pool = init_test_db().await;
 
-    // Insert a back-dated invoice (older than 5 minutes)
+    // Insert a back-dated invoice, past the 30-minute window for a Lightning invoice
     let row = sqlx::query(
         r#"
         INSERT INTO invoices (
-            lawyer_id, lawyer_wallet, platform_wallet,
+            lawyer_id, lawyer_wallet,
             user_invoice, user_payment_hash,
             consultation_fee_sats, platform_fee_sats,
             amount_forwarded_to_lawyer_sats, total_amount_sats,
             created_at
         )
         VALUES (
-            1, 'lawyer_wallet', 'platform_wallet',
+            1, 'lawyer_wallet',
             'dummy_invoice', 'dummy_hash',
             1000, 100, 900, 1100,
-            CURRENT_TIMESTAMP - INTERVAL '10 minutes'
+            CURRENT_TIMESTAMP - INTERVAL '31 minutes'
         )
         RETURNING id
         "#,
@@ -80,7 +62,7 @@ async fn check_expiration_marks_old_invoice_as_expired() {
         .await
         .expect("check_expiration failed");
 
-    assert!(expired, "invoice older than 5 minutes should be expired");
+    assert!(expired, "invoice older than 30 minutes should be expired");
     assert_eq!(remaining, 0, "remaining seconds should be clamped to 0");
 }
 
@@ -92,13 +74,13 @@ async fn increment_and_check_drop_deletes_after_three_attempts() {
     let row = sqlx::query(
         r#"
         INSERT INTO invoices (
-            lawyer_id, lawyer_wallet, platform_wallet,
+            lawyer_id, lawyer_wallet,
             user_invoice, user_payment_hash,
             consultation_fee_sats, platform_fee_sats,
             amount_forwarded_to_lawyer_sats, total_amount_sats
         )
         VALUES (
-            1, 'lawyer_wallet', 'platform_wallet',
+            1, 'lawyer_wallet',
             'dummy_invoice', 'dummy_hash',
             1000, 100, 900, 1100
         )

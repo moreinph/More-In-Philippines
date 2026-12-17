@@ -21,6 +21,7 @@ import { currentBookingWindow } from './Calendar/bookingAvailability';
 import CancelBookingDialog from './Calendar/CancelBookingDialog';
 import RefundPanel from './RefundPanel';
 import { isRefundAcknowledged, refundChipLabel, refundStep } from './refundProgress';
+import { cancelledLabel } from './cancelledLabel';
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -43,6 +44,7 @@ function chipFor(c: Consultation): { label: string; color: typeof STATUS_META[Co
   const base = STATUS_META[c.status];
   const refundLabel = c.pendingRefund ? refundChipLabel(c.pendingRefund.status) : null;
   if (refundLabel) return { label: `${base.label} · ${refundLabel.toLowerCase()}`, color: base.color };
+  if (c.status === 'cancelled') return { label: cancelledLabel(c), color: base.color };
   return base;
 }
 

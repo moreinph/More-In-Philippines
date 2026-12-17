@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import GainPage from "../../components/Admin/Gain/GainPage";
 import api from "../../components/Utils/apiClient";
+import { useTokenState } from "../../components/States/AuthStates";
 
 jest.mock("../../components/Utils/apiClient", () => ({
   __esModule: true,
@@ -13,17 +14,16 @@ jest.mock("../../components/ProfileSettings/components/ProBonoCodeManager", () =
   default: ({ lawyerId }: { lawyerId: number }) => <div>codes for {lawyerId}</div>,
 }));
 
-const payment = (id: number, sats: number, status: string) => ({
-  payment_id: id, address: "bc1q", amount_received_sats: sats + 100, platform_fee_sats: 100,
-  lawyer_amount_sats: sats, paid: true, txid: `tx${id}`,
-  status, expired: false, expires_at: "2026-11-01T00:00:00Z",
+const payment = (id: number, sats: number, status: string, rail = "onchain") => ({
+  key: `p-${id}`, amount_sats: sats, rail, status, txid: `tx${id}`, at: "2026-11-01T00:00:00Z",
 });
 
 beforeEach(() => {
+  useTokenState.setState({ accessToken: "tok" } as never);
   (api.get as jest.Mock).mockResolvedValue({ data: { user: { id: 3 } } });
   global.fetch = jest.fn().mockResolvedValue({
     ok: true,
-    json: () => Promise.resolve([payment(1, 21000, "forwarded"), payment(2, 4500, "confirming")]),
+    json: () => Promise.resolve([payment(1, 21000, "paid"), payment(2, 4500, "pending", "bolt12")]),
   }) as unknown as typeof fetch;
 });
 
@@ -38,10 +38,33 @@ describe("Gain tab in the embed", () => {
     expect(within(log).getByRole("heading", { name: "Payment Log · latest 5" })).toBeInTheDocument();
     expect(await within(log).findByText("21,000 sats")).toBeInTheDocument();
     expect(within(log).getByText("4,500 sats")).toBeInTheDocument();
-    expect(within(log).getByText("forwarded")).toBeInTheDocument();
+    expect(within(log).getByText("Paid")).toBeInTheDocument();
+    expect(within(log).getByText("Pending")).toBeInTheDocument();
+    expect(within(log).getByText("XBTPay")).toBeInTheDocument();
+    expect(within(log).getByText("Lightning offer")).toBeInTheDocument();
     expect(within(log).getByText("tx1")).toBeInTheDocument();
     expect(within(log).queryByText(/fwd/)).not.toBeInTheDocument();
     expect(screen.queryByText(/total earn/i)).not.toBeInTheDocument();
+  });
+
+  it("reads the lawyer's own payments, signed in (sweep F11)", async () => {
+    renderAt("/app/admin/gain");
+    await screen.findByText("21,000 sats");
+    const [url, init] = (global.fetch as jest.Mock).mock.calls[0];
+    expect(String(url)).toMatch(/\/lawyer-payments$/);
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer tok");
+  });
+
+  // Sweep F10: money that couldn't book, and static payments that matched no request.
+  it("marks a payment owed back and one that matched no booking", async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve([payment(3, 3000, "refund"), { ...payment(4, 50000, "unmatched"), key: "u-4" }]),
+    });
+    renderAt("/app/admin/gain");
+    const log = await screen.findByRole("region", { name: "Payment Log" });
+    expect(await within(log).findByText("Refund owed")).toBeInTheDocument();
+    expect(within(log).getByText("Matched no booking")).toBeInTheDocument();
   });
 
   it("titles the page as the phone app does, without the website heading", async () => {
