@@ -23,7 +23,7 @@ use super::host_registration::{
 use super::host_registry_intake::{decide, verify_host_identity, IngestDecision};
 use super::nostr_keys::maintainer_keys;
 use super::nostr_org_directory::{build_directory_event, build_withdrawal, EntryStatus};
-use super::org_relays::{publish_events, registry_relays};
+use super::org_relays::{fetch_all, publish_events, registry_relays};
 use super::site_identity::allow_private_urls;
 use crate::components::errors::ApiError;
 use crate::components::structs::host_organizations::{
@@ -526,10 +526,8 @@ async fn fetch_registrations() -> Result<Vec<Event>, ApiError> {
     let filter = Filter::new()
         .kind(Kind::Custom(REGISTRATION_KIND))
         .limit(MAX_EVENTS_PER_SYNC);
-    let events = client
-        .get_events_of(vec![filter], Some(FETCH_TIMEOUT))
-        .await;
-    client.disconnect().await.ok();
+    let events = fetch_all(&client, filter, FETCH_TIMEOUT).await;
+    client.disconnect().await;
     events.map_err(|e| {
         error!(error = %e, "[HOST_REGISTRY] failed to read registrations from relays");
         ApiError::Internal("Could not read registrations from the relays.".to_string())
@@ -878,8 +876,8 @@ mod tests {
     async fn ingest_counts_events_that_are_not_valid_registrations() {
         let pool = local_pool().await;
         let keys = Keys::generate();
-        let junk = EventBuilder::new(Kind::TextNote, "hello", Vec::<Tag>::new())
-            .to_event(&keys)
+        let junk = EventBuilder::new(Kind::TextNote, "hello")
+            .sign_with_keys(&keys)
             .unwrap();
         let out = ingest_events(&pool, &[junk], NO_CAP).await.unwrap();
         assert_eq!(out.report.invalid, 1);

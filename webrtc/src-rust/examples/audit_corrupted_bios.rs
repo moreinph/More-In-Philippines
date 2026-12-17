@@ -109,8 +109,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let filter = Filter::new().author(pubkey).kind(Kind::Metadata).limit(1);
         let events: Vec<Event> = client
-            .get_events_of(vec![filter], Some(Duration::from_secs(10)))
-            .await?;
+            .fetch_events(filter, Duration::from_secs(10))
+            .await?
+            .to_vec();
         checked += 1;
 
         let Some(event) = events.into_iter().max_by_key(|e| e.created_at) else {
@@ -135,7 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    client.disconnect().await.ok();
+    client.disconnect().await;
 
     println!("\nChecked {checked}/{} profile(s).", npubs.len());
     if affected.is_empty() {

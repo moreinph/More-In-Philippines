@@ -75,24 +75,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     client.connect().await;
 
     // One definition, shared by every lawyer on this Host — build/send once.
-    let thumbnails = thumb_url
-        .map(|url| {
-            vec![(
-                UncheckedUrl::from(url),
-                Some(ImageDimensions::new(254, 254)),
-            )]
-        })
-        .unwrap_or_default();
+    let thumbnails = match thumb_url {
+        Some(url) => vec![(Url::parse(&url)?, Some(ImageDimensions::new(254, 254)))],
+        None => Vec::new(),
+    };
     let definition = EventBuilder::define_badge(
         "certified-moreinlawyer",
         Some(name.as_str()),
         Some(description.as_str()),
-        Some(UncheckedUrl::from(image_url)),
+        Some(Url::parse(&image_url)?),
         Some(ImageDimensions::new(1024, 1024)),
         thumbnails,
     )
-    .to_event(&keys)?;
-    client.send_event(definition.clone()).await?;
+    .sign_with_keys(&keys)?;
+    if client.send_event(&definition).await?.success.is_empty() {
+        return Err("no relay took the badge definition".into());
+    }
     let badge_coordinate = Coordinate::new(Kind::BadgeDefinition, keys.public_key())
         .identifier("certified-moreinlawyer")
         .to_string();
@@ -104,10 +102,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let result: Result<(), Box<dyn std::error::Error>> = async {
             let lawyer_pubkey = PublicKey::from_bech32(&npub)?;
             let award =
-                EventBuilder::award_badge(&definition, vec![Tag::public_key(lawyer_pubkey)])?
-                    .to_event(&keys)?;
+                EventBuilder::award_badge(&definition, [lawyer_pubkey])?
+                    .allow_self_tagging()
+                    .sign_with_keys(&keys)?;
             let award_id_hex = award.id.to_hex();
-            client.send_event(award).await?;
+            if client.send_event(&award).await?.success.is_empty() {
+                return Err("no relay took the award".into());
+            }
 
             sqlx::query!(
                 "UPDATE account_badges
@@ -135,7 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    client.disconnect().await.ok();
+    client.disconnect().await;
     println!("Done. {succeeded} succeeded, {failed} failed.");
     Ok(())
 }

@@ -42,7 +42,7 @@ use sqlx::PgPool;
 use tracing::{error, info, warn};
 
 use super::nostr_keys::host_operator_keys;
-use super::org_relays::host_relays;
+use super::org_relays::{host_relays, sent};
 use super::relay_pacer::{classify, pacer, Refusal};
 use super::relay_policy::{fits, policy_for, publish_order};
 use crate::components::errors::ApiError;
@@ -240,7 +240,7 @@ pub async fn publish_host_group_roster(
 
     // A relay refuses an event over its size or tag limit, and some drop the connection for it,
     // so the roster goes only to relays it fits; past ~5,000 members that is none.
-    let (bytes, tags) = (event.as_json().len(), event.tags().len());
+    let (bytes, tags) = (event.as_json().len(), event.tags.len());
     let targets: Vec<String> = relays
         .into_iter()
         .filter(|relay| {
@@ -281,7 +281,7 @@ pub async fn publish_host_group_roster(
             info!(relay = %relay, "[HOST_GROUP_ROSTER] relay at its limit, skipped until the next publish");
             continue;
         }
-        match client.send_event_to([relay.as_str()], event.clone()).await {
+        match sent(client.send_event_to([relay.as_str()], &event).await) {
             Ok(_) => accepted += 1,
             Err(e) => {
                 let message = e.to_string();
@@ -295,7 +295,7 @@ pub async fn publish_host_group_roster(
             }
         }
     }
-    client.disconnect().await.ok();
+    client.disconnect().await;
     if accepted > 0 && roster_needs_republish(skipped_for_room, &refusals) {
         // The debounce worker cleared the flag before calling this, so this mark survives and
         // the relays that missed get the roster after the next debounce.

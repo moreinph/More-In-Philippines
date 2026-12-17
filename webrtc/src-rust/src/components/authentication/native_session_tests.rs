@@ -8,7 +8,7 @@
 
 use actix_web::{http::StatusCode, test, web, App};
 use nostr::{Keys, ToBech32};
-use secp256k1::Message;
+use nostr::secp256k1::Message;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgPool};
 
@@ -36,7 +36,7 @@ fn signed_login_body(keys: &Keys, npub: &str, client: Option<&str>) -> serde_jso
     let tags: Vec<Vec<String>> = Vec::new();
     let serialized = serde_json::json!([0, pubkey, created_at, 22242, tags, CHALLENGE]).to_string();
     let message = Message::from_digest_slice(&Sha256::digest(serialized.as_bytes())).unwrap();
-    let signature = keys.sign_schnorr(&message).unwrap().to_string();
+    let signature = keys.sign_schnorr(&message).to_string();
 
     let mut body = serde_json::json!({
         "npub": npub,
