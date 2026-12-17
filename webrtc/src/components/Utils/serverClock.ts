@@ -2,8 +2,6 @@
 // This runs when the user opens a chat or joins a call. If the server cannot be reached, a clock
 // minutes off still breaks chat: it stays on "Connecting…" or the other person never gets messages.
 
-import { API_URL } from "../../config/api";
-
 export const SERVER_CLOCK_TIMEOUT_MS = 3_000;
 /** Half the round trip is the worst error; past this a sample could be off by more than the margin it protects. */
 export const SERVER_CLOCK_MAX_RTT_MS = 5_000;
@@ -15,6 +13,9 @@ export const SERVER_CLOCK_RETRY_MS = 30_000;
 type FetchNowMs = () => Promise<number>;
 
 const fetchServerNowMs: FetchNowMs = async () => {
+  // Loaded here, not at the top: the verify:mls-* scripts run chat code under plain Node, which
+  // cannot load config/api (Vite-only import.meta.env), and a top-level import crashed them in CI.
+  const { API_URL } = await import("../../config/api");
   // A cached answer would carry an old time and give a wrong offset, hence no-store on both ends.
   const res = await fetch(`${API_URL}/time`, { cache: "no-store" });
   if (!res.ok) throw new Error(`server time: HTTP ${res.status}`);
