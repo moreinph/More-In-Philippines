@@ -1,5 +1,5 @@
 diff --git a/.ngit/act/workflows/ci.yml b/.ngit/act/workflows/ci.yml
-index 95d1131f..20c5bbea 100644
+index 814d3688..12368cd8 100644
 --- a/.ngit/act/workflows/ci.yml
 +++ b/.ngit/act/workflows/ci.yml
 @@ -119,7 +119,6 @@ jobs:
@@ -140,7 +140,7 @@ index 67d07481..50160011 100644
 +-- migration numbers and deploy_migrations stay in step with MoreInLaw's.
 +SELECT 1;
 diff --git a/docs/deployment/DEPLOYMENT.md b/docs/deployment/DEPLOYMENT.md
-index 6732931c..13cf5e42 100644
+index 3b396694..d8645745 100644
 --- a/docs/deployment/DEPLOYMENT.md
 +++ b/docs/deployment/DEPLOYMENT.md
 @@ -334,7 +334,6 @@ unlock real client data. Every secret value is also saved in the team password m
@@ -238,7 +238,7 @@ index de598e87..856b304f 100644
  # 32-byte (64-char hex) chat encryption-at-rest key. Generate: openssl rand -hex 32
  CHAT_ENCRYPTION_KEY=<64-char hex>
 diff --git a/webrtc/.env.example b/webrtc/.env.example
-index 61c9772e..99eb38ae 100644
+index a4b0ca83..e926b6f4 100644
 --- a/webrtc/.env.example
 +++ b/webrtc/.env.example
 @@ -1,15 +1,12 @@
@@ -293,7 +293,7 @@ index 84ab0d22..a982edce 100644
  | **npub / nsec** | A Nostr public key (shareable) and private key (never leaves the device) |
  | **Operator key** | `HOST_OPERATOR_NSEC`: the signing key of a deployment, held in its server's `.env` and never typed in. It signs lawyer badges, the roster and the deployment's registration for the directory (kind 30779). It is not the Host's login key. See [Host login account vs `HOST_OPERATOR_NSEC`](docs/badges/host-setup.md#host-login-account-vs-host_operator_nsec) |
 diff --git a/webrtc/ci/ngit/db/dump.sql b/webrtc/ci/ngit/db/dump.sql
-index f979b4d1..9af9dadd 100644
+index 11c339c7..7a717158 100644
 --- a/webrtc/ci/ngit/db/dump.sql
 +++ b/webrtc/ci/ngit/db/dump.sql
 @@ -6303,44 +6303,7 @@ ALTER TABLE public.affidavit_screening_submissions
@@ -363,7 +363,7 @@ index f979b4d1..9af9dadd 100644
  -- ---------------------------------------------------------------------------
  -- Mirror of db/migrations/120_org_federation.sql. Each instance's own list of MoreInLaw
 diff --git a/webrtc/db/dump.sql b/webrtc/db/dump.sql
-index f979b4d1..9af9dadd 100644
+index 11c339c7..7a717158 100644
 --- a/webrtc/db/dump.sql
 +++ b/webrtc/db/dump.sql
 @@ -6303,44 +6303,7 @@ ALTER TABLE public.affidavit_screening_submissions
@@ -433,7 +433,7 @@ index f979b4d1..9af9dadd 100644
  -- ---------------------------------------------------------------------------
  -- Mirror of db/migrations/120_org_federation.sql. Each instance's own list of MoreInLaw
 diff --git a/webrtc/docker-compose.deploy.yaml b/webrtc/docker-compose.deploy.yaml
-index 464d573c..450a7585 100644
+index 8ba3a5ea..21cba633 100644
 --- a/webrtc/docker-compose.deploy.yaml
 +++ b/webrtc/docker-compose.deploy.yaml
 @@ -83,10 +83,6 @@ services:
@@ -479,7 +479,7 @@ index 464d573c..450a7585 100644
        LOG_FORMAT: ${LOG_FORMAT:-}
        # Bucket the chunk-sync CI job publishes to; GET /api/vd/chunk presigns links into it.
        # Empty = unset: the endpoint answers 204 (no chunks yet).
-@@ -253,7 +242,6 @@ services:
+@@ -256,7 +245,6 @@ services:
        DATABASE_URL: postgres://test_user:${POSTGRES_PASSWORD}@db:5432/autodrafter
        USE_HTTPS: "false" # Caddy terminates TLS, same as the backend
        JWT_SECRET: ${JWT_SECRET}
@@ -508,7 +508,7 @@ index 1296c4c3..4e67676d 100644
        CLAIM_CODE_HMAC_KEY: ${CLAIM_CODE_HMAC_KEY:-}
        ROLL_NUMBER_HMAC_KEY: ${ROLL_NUMBER_HMAC_KEY:-}
 diff --git a/webrtc/docs/COMPLETE_SETUP_GUIDE.md b/webrtc/docs/COMPLETE_SETUP_GUIDE.md
-index 7048cbc5..797dc2fc 100644
+index 1a9f9caa..d6d50018 100644
 --- a/webrtc/docs/COMPLETE_SETUP_GUIDE.md
 +++ b/webrtc/docs/COMPLETE_SETUP_GUIDE.md
 @@ -97,7 +97,7 @@ cd webrtc/
@@ -645,7 +645,7 @@ index fefb01bb..bc5d609b 100644
  ## 2. Start a local Postgres container
  
 diff --git a/webrtc/docs/database/db-design.md b/webrtc/docs/database/db-design.md
-index 205b7bed..03e34dc0 100644
+index b7762e5e..10b4f51c 100644
 --- a/webrtc/docs/database/db-design.md
 +++ b/webrtc/docs/database/db-design.md
 @@ -19,32 +19,26 @@ headings, so every table, including combined ones, keeps that heading format.
@@ -943,7 +943,7 @@ index a5aa63ce..771dd2a5 100644
          event_id: event.id.to_hex(),
      }))
 diff --git a/webrtc/src-rust/src/components/api/mod.rs b/webrtc/src-rust/src/components/api/mod.rs
-index dc558749..f72c2d38 100644
+index 3968dded..d33c2bee 100644
 --- a/webrtc/src-rust/src/components/api/mod.rs
 +++ b/webrtc/src-rust/src/components/api/mod.rs
 @@ -8,7 +8,6 @@ pub mod admin_claim;
@@ -954,7 +954,7 @@ index dc558749..f72c2d38 100644
  pub mod approval_status;
  pub mod audit_logs;
  pub mod aws;
-@@ -24,7 +23,6 @@ pub mod host_branding;
+@@ -27,7 +26,6 @@ pub mod host_branding;
  pub mod host_group_roster;
  pub mod host_identity;
  pub mod host_org_directory;
@@ -963,10 +963,10 @@ index dc558749..f72c2d38 100644
  pub mod lawyer_claim;
  #[cfg(test)]
 diff --git a/webrtc/src-rust/src/components/services/mod.rs b/webrtc/src-rust/src/components/services/mod.rs
-index bd94c45e..95ac2e3e 100644
+index 445060a9..bc73bbcf 100644
 --- a/webrtc/src-rust/src/components/services/mod.rs
 +++ b/webrtc/src-rust/src/components/services/mod.rs
-@@ -19,8 +19,6 @@ pub mod evidence_keys;
+@@ -22,8 +22,6 @@ pub mod external_calendar;
  pub mod gcs_signer;
  pub mod guest_link;
  pub mod host_registration;
@@ -975,7 +975,7 @@ index bd94c45e..95ac2e3e 100644
  pub mod identity_store;
  pub mod lawyer_cleanup_worker;
  pub mod lawyer_renewal;
-@@ -32,7 +30,6 @@ pub mod message_crypto;
+@@ -35,7 +33,6 @@ pub mod message_crypto;
  pub mod nostr_badge;
  pub mod nostr_badge_outbox;
  pub mod nostr_keys;
@@ -984,7 +984,7 @@ index bd94c45e..95ac2e3e 100644
  pub mod notifications;
  pub mod org_federation;
 diff --git a/webrtc/src-rust/src/components/services/nostr_badge.rs b/webrtc/src-rust/src/components/services/nostr_badge.rs
-index 7e2df704..09b29d4d 100644
+index 9b03b252..e04f30c4 100644
 --- a/webrtc/src-rust/src/components/services/nostr_badge.rs
 +++ b/webrtc/src-rust/src/components/services/nostr_badge.rs
 @@ -9,8 +9,8 @@
@@ -999,7 +999,7 @@ index 7e2df704..09b29d4d 100644
  //! Proprietary kind, closed federation (decided 2026-07-27): the Global Server
  //! Directory and lawyer multi-homing are designed to work only between
 diff --git a/webrtc/src-rust/src/components/services/nostr_keys.rs b/webrtc/src-rust/src/components/services/nostr_keys.rs
-index 5dfc8d93..2c9dfa5f 100644
+index e0c24f51..2c9dfa5f 100644
 --- a/webrtc/src-rust/src/components/services/nostr_keys.rs
 +++ b/webrtc/src-rust/src/components/services/nostr_keys.rs
 @@ -3,11 +3,8 @@
@@ -1090,7 +1090,7 @@ index 5dfc8d93..2c9dfa5f 100644
 -
 -    #[test]
 -    fn a_valid_autodrafter_secret_marks_the_maintainer_instance() {
--        let hex = Keys::generate().secret_key().unwrap().to_secret_hex();
+-        let hex = Keys::generate().secret_key().to_secret_hex();
 -        assert_eq!(maintainer_secret_state(Some(&hex)), Ok(true));
 -    }
 +    None
@@ -1108,10 +1108,10 @@ index 38e3e391..5d37382b 100644
  pub mod matters;
  pub mod notifications;
 diff --git a/webrtc/src-rust/src/main.rs b/webrtc/src-rust/src/main.rs
-index 8668641f..3740bce5 100644
+index b3662f00..76e230ba 100644
 --- a/webrtc/src-rust/src/main.rs
 +++ b/webrtc/src-rust/src/main.rs
-@@ -147,11 +147,6 @@ use crate::components::api::host_group_roster::{
+@@ -150,11 +150,6 @@ use crate::components::api::host_group_roster::{
  };
  use crate::components::api::host_identity::get_host_identity;
  use crate::components::api::host_org_directory::{get_org_directory, republish_host_org_directory};
@@ -1123,7 +1123,7 @@ index 8668641f..3740bce5 100644
  use crate::components::api::org_federation as org_federation_api;
  use crate::components::api::release_updates::get_updates;
  use crate::components::services::affidavit_evidence_retention::start_affidavit_evidence_retention_worker;
-@@ -162,12 +157,10 @@ use crate::components::services::challenge_sweeper::start_challenge_sweeper;
+@@ -167,12 +162,10 @@ use crate::components::services::external_calendar::start_external_calendar_work
  use crate::components::services::host_registration::{
      publish_on_start, publish_registration_at_start,
  };
@@ -1136,7 +1136,7 @@ index 8668641f..3740bce5 100644
  use crate::components::services::nostr_roster::start_roster_debounce_worker;
  use crate::components::services::org_federation::start_federation_worker;
  use crate::components::services::release_check::start_release_check_worker;
-@@ -304,16 +297,6 @@ async fn main() -> std::io::Result<()> {
+@@ -310,16 +303,6 @@ async fn main() -> std::io::Result<()> {
      // Determine if HTTPS should be used
      let use_https = std::env::var("USE_HTTPS").unwrap_or_else(|_| "true".to_string()) == "true";
  
@@ -1153,7 +1153,7 @@ index 8668641f..3740bce5 100644
      crate::components::authentication::global_auth::validate_login_server_policy()
          .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
  
-@@ -419,12 +402,6 @@ async fn main() -> std::io::Result<()> {
+@@ -425,12 +408,6 @@ async fn main() -> std::io::Result<()> {
      start_nostr_badge_outbox_worker(pool.clone());
      start_roster_debounce_worker(pool.clone());
  
@@ -1166,7 +1166,7 @@ index 8668641f..3740bce5 100644
      // Org federation: every instance reads the other organizations' registrations from relays
      // and publishes its own set. Idles until the operator key and relays are configured.
      start_federation_worker(pool.clone());
-@@ -603,7 +580,6 @@ async fn main() -> std::io::Result<()> {
+@@ -621,7 +598,6 @@ async fn main() -> std::io::Result<()> {
              .app_data(web::Data::new(probono_key.clone()))
              .app_data(web::Data::new(pool.clone()))
              .app_data(web::Data::new(event_hub.clone()))
@@ -1174,7 +1174,7 @@ index 8668641f..3740bce5 100644
              .app_data(web::Data::new(admin_claim.clone()))
              .app_data(tab_access_cache.clone())
              .app_data(approval_cache.clone())
-@@ -650,12 +626,6 @@ async fn main() -> std::io::Result<()> {
+@@ -668,12 +644,6 @@ async fn main() -> std::io::Result<()> {
                      .route("/relays", web::get().to(relays))
                      // Open: the status page must load when sign-in is what is down.
                      .configure(crate::components::api::status::configure)
@@ -1187,7 +1187,7 @@ index 8668641f..3740bce5 100644
                      // Open by necessity: both are reached during signup, before a token
                      // exists. Handler docs state what that leaves exposed.
                      .route("/upload", web::post().to(get_upload_url))
-@@ -915,33 +885,6 @@ async fn main() -> std::io::Result<()> {
+@@ -935,33 +905,6 @@ async fn main() -> std::io::Result<()> {
                                  web::post().to(republish_host_org_directory),
                              ),
                      )
@@ -1221,7 +1221,7 @@ index 8668641f..3740bce5 100644
                      // Org federation. Host side: the Federation panel's list, verifications and peers.
                      .service(
                          web::scope("/host/federation")
-@@ -985,15 +928,10 @@ async fn main() -> std::io::Result<()> {
+@@ -1005,15 +948,10 @@ async fn main() -> std::io::Result<()> {
                          web::resource("/federation/verifications")
                              .route(web::get().to(org_federation_api::get_verifications)),
                      )
