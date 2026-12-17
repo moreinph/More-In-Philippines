@@ -20,6 +20,7 @@ import { SimplePool, type Event as NostrEvent, type Filter, type UnsignedEvent }
 import type { MlsSession } from "./mlsEngine";
 import { SignerRefusedError, type ChatSigner, type Rumor } from "./chatSigner.ts";
 import { rankRelays } from "./relayScoring.ts";
+import { ensureServerClock, serverNowS } from "./serverClock.ts";
 
 const KIND_KEY_PACKAGE = 30443;
 const KIND_WELCOME = 444;
@@ -325,6 +326,9 @@ export async function publishKeyPackage(
   relays: string[],
   pool: RelayPool = defaultPool(),
 ): Promise<boolean> {
+  // Measured first so the engine stamps this package with the server's time (see createEngine):
+  // stamped with a clock minutes off, every peer dropped it as stale.
+  await ensureServerClock();
   const unsigned = JSON.parse(await session.createUnsignedKeyPackage(relays)) as UnsignedEvent;
   const { kind, tags, content, created_at } = unsigned;
   const event = await signer.signEvent({ kind, tags, content, created_at });
@@ -353,7 +357,7 @@ export async function retireDeviceKeyPackage(
 ): Promise<boolean> {
   const event = await signer.signEvent({
     kind: 5,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: serverNowS(),
     tags: [
       ["a", `${KIND_KEY_PACKAGE}:${signer.pubkeyHex}:${deviceId}`],
       ["k", String(KIND_KEY_PACKAGE)],
@@ -680,8 +684,9 @@ export function openInbox(
     // rumor's own created_at (real time), never the outer wrap's
     // (NIP-59-randomized) timestamp — see STALE_WELCOME_MAX_AGE_S.
     const createdAt = typeof rumor.created_at === "number" ? rumor.created_at : null;
-    if (createdAt !== null && Date.now() / 1000 - createdAt > welcomeMaxAgeS) {
-      console.debug("[mls] welcome is STALE (age", Math.round(Date.now() / 1000 - createdAt), "s), ignoring");
+    await ensureServerClock();
+    if (createdAt !== null && serverNowS() - createdAt > welcomeMaxAgeS) {
+      console.debug("[mls] welcome is STALE (age", serverNowS() - createdAt, "s), ignoring");
       return;
     }
 
@@ -756,7 +761,7 @@ export function openInbox(
       {
         kinds: [KIND_GIFT_WRAP],
         "#p": [ownPubkeyHex],
-        since: Math.floor(Date.now() / 1000) - welcomeLookbackS(welcomeMaxAgeS),
+        since: serverNowS() - welcomeLookbackS(welcomeMaxAgeS),
       },
       { onevent: (e) => void onWelcomeEvent(e), oneose: onCaughtUp },
     );
@@ -777,7 +782,7 @@ export function openInbox(
     }
   };
 
-  void options.unwrapCache?.prune(Math.floor(Date.now() / 1000) - welcomeLookbackS(welcomeMaxAgeS)).catch(() => {});
+  void options.unwrapCache?.prune(serverNowS() - welcomeLookbackS(welcomeMaxAgeS)).catch(() => {});
   welcomeSub = openWelcomeSub();
 
   /**

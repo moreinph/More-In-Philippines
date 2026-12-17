@@ -27,6 +27,7 @@ jest.mock("../../components/Utils/roomChatCache", () => ({
 
 import { nip19 } from "nostr-tools";
 import { RoomMlsManager } from "../../components/Utils/roomMlsManager";
+import { __setServerClockOffsetForTest } from "../../components/Utils/serverClock";
 import { MlsChatSocket } from "../../components/Utils/mlsChatSocket";
 import { getRoomChatHistory, sweepStaleRoomChatHistory } from "../../components/Utils/roomChatCache";
 import type { ChatSocketHandlers, ChatMessage } from "../../components/Utils/chatSocket";
@@ -170,6 +171,22 @@ test("sendMessage fans out to every open line and shows exactly one optimistic e
 	const afterSend = onMessagesChanged.mock.calls.at(-1)?.[0] as ChatMessage[];
 	expect(afterSend).toHaveLength(1);
 	expect(afterSend[0].status).toBe("sending");
+});
+
+test("a room message and its own bubble carry the server's time when this device's clock is 2 h slow", () => {
+	const twoHoursMs = 2 * 60 * 60_000;
+	__setServerClockOffsetForTest(twoHoursMs);
+	const onMessagesChanged = jest.fn();
+	const manager = new RoomMlsManager({ onMessagesChanged, onStatusChanged: jest.fn() });
+	manager.openLine(A.npub);
+
+	manager.sendMessage("on time");
+
+	const serverMs = Date.now() + twoHoursMs;
+	const { sentAtSecs } = sockets.get(A.npub)!.send.mock.calls.at(-1)?.[2] as { sentAtSecs: number };
+	expect(Math.abs(sentAtSecs - Math.floor(serverMs / 1000))).toBeLessThanOrEqual(1);
+	const bubble = (onMessagesChanged.mock.calls.at(-1)?.[0] as RoomChatMessage[])[0];
+	expect(Math.abs(Date.parse(bubble.created_at) - serverMs)).toBeLessThan(1_000);
 });
 
 test("reconciles the optimistic entry on the first echo, and drops a second line's echo of the same utterance", () => {

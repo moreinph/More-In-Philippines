@@ -2734,6 +2734,51 @@
         }
       },
       "response": []
+    },
+    {
+      "name": "200 - server time for chat clock correction",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test(\"Status code is 200\", function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "",
+              "pm.test(\"now_ms is the server's current time\", function () {",
+              "    const body = pm.response.json();",
+              "    pm.expect(body.now_ms).to.be.a(\"number\");",
+              "    pm.expect(Math.abs(body.now_ms - Date.now())).to.be.below(60000);",
+              "});",
+              "",
+              "pm.test(\"Never cached\", function () {",
+              "    pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\");",
+              "});"
+            ],
+            "type": "text/javascript",
+            "packages": {},
+            "requests": {}
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/time",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "time"
+          ]
+        },
+        "auth": {
+          "type": "noauth"
+        }
+      },
+      "response": []
     }
   ],
   "event": [

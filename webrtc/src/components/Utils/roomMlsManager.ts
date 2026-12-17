@@ -10,6 +10,7 @@ import {
 import { convertToHex } from "./NostrUtilsGlobal";
 import { forgetChatLine } from "./chatDiagnostics";
 import { SIGNER_REFUSED } from "./chatSignerAccount";
+import { serverNowMs } from "./serverClock";
 
 /**
  * roomMlsManager — pairwise MLS fan-out for video-room chat (AD-100-ish room
@@ -341,13 +342,16 @@ export class RoomMlsManager {
     // Only a send with lines to deliver to carries `status`, which is what
     // marks it reconcilable in `mergeMessage`.
     const clientId = crypto.randomUUID();
-    const sentAtSecs = Math.floor(Date.now() / 1000);
+    // Server time, so every screen orders and shows the message the same way whatever this
+    // device's clock says.
+    const sentAtMs = serverNowMs();
+    const sentAtSecs = Math.floor(sentAtMs / 1000);
     const optimistic: RoomChatMessage = {
       id: this.nextTempId--,
       conversation_id: -1,
       sender_user_id: -1,
       body: trimmed,
-      created_at: new Date().toISOString(),
+      created_at: new Date(sentAtMs).toISOString(),
       clientId,
       ...(hasLines ? { status: "sending" as const } : {}),
       sourceNpub: "__self__",

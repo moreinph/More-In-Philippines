@@ -46,6 +46,7 @@ import { buildArchiveRows } from "../Utils/attachmentArchive";
 import { useTokenState } from "../States/AuthStates";
 import { triggerUnreadRefresh, useConversationListChanged } from "../../hooks/useUnreadMessages";
 import { usePageTitle } from "../Chat/unreadTitle";
+import { serverNowMs } from "../Utils/serverClock";
 
 const CONVERSATIONS_POLL_MS = 15_000;
 
@@ -376,7 +377,7 @@ export default function ClientMessages() {
     setMobileView("thread");
 
     const ownNpub = useTokenState.getState().npub;
-    if (ownNpub) markPeerReadAt(ownNpub, conv.peerNpub, new Date().toISOString());
+    if (ownNpub) markPeerReadAt(ownNpub, conv.peerNpub, new Date(serverNowMs()).toISOString());
 
     setConversations((prev) => {
       const updated = prev.map((c) =>

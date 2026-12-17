@@ -38,6 +38,7 @@ import {
 import type { MlsSession } from "../../components/Utils/mlsEngine";
 import { SignerRefusedError, secretKeySigner, type ChatSigner } from "../../components/Utils/chatSigner";
 import { nip59, type Event as NostrEvent } from "nostr-tools";
+import { __resetServerClockForTest, __setServerClockOffsetForTest } from "../../components/Utils/serverClock";
 
 const kpEvent = (createdAtSec: number, id = "kp"): NostrEvent =>
 	({ id, kind: 30443, created_at: createdAtSec, tags: [], content: "", pubkey: "peerhex", sig: "" }) as unknown as NostrEvent;
@@ -818,5 +819,69 @@ describe("remembering opened invitations", () => {
 		expect(cache.prune).toHaveBeenCalledWith(expect.any(Number));
 		const since = (cache.prune.mock.calls[0] as unknown as [number])[0];
 		expect(nowS() - since).toBeGreaterThan(2 * 24 * 60 * 60);
+	});
+});
+
+// A device clock minutes off made the other side drop every invitation as stale (prod, 2026-12-16).
+describe("a device clock that is off by minutes", () => {
+	const acceptingPool: RelayPool = {
+		publish: () => [Promise.resolve("ok")],
+		subscribeMany: () => ({ close: jest.fn() }),
+	};
+	const stubSigner = (): ChatSigner => ({
+		kind: "nip-07",
+		pubkeyHex: "me",
+		signEvent: jest.fn(async (t) => ({ ...t, pubkey: "me", id: "signed-kp", sig: "sig" })),
+		wrapGift: jest.fn(async () => ({ id: "wrap", kind: 1059, tags: [], content: "", pubkey: "x", sig: "", created_at: 1 })),
+		unwrapGift: jest.fn(),
+	});
+
+	test("a mailbox is made only after this device has measured the server's time", async () => {
+		let answer: (ms: number) => void = () => {};
+		__resetServerClockForTest({ fetchNowMs: () => new Promise<number>((r) => (answer = r)) });
+		const session = {
+			createUnsignedKeyPackage: jest.fn(async () => JSON.stringify({ kind: 30443, tags: [], content: "", created_at: 1, pubkey: "me" })),
+		} as unknown as MlsSession;
+
+		const published = publishKeyPackage(session, stubSigner(), ["wss://r"], acceptingPool);
+		await Promise.resolve();
+		expect(session.createUnsignedKeyPackage).not.toHaveBeenCalled();
+
+		answer(Date.now() + 300_000);
+		await published;
+		expect(session.createUnsignedKeyPackage).toHaveBeenCalledTimes(1);
+	});
+
+	describe("judged on arrival", () => {
+		let inbox: { close: () => void } | undefined;
+		beforeEach(() => jest.useFakeTimers());
+		afterEach(() => {
+			inbox?.close();
+			jest.useRealTimers();
+		});
+
+		test("an invitation sent just now is joined when this clock runs fast", async () => {
+			__setServerClockOffsetForTest(-300_000);
+			let onevent: ((e: NostrEvent) => void) | undefined;
+			const pool: RelayPool = {
+				publish: () => [],
+				subscribeMany: (_relays, filter, handlers) => {
+					if ((filter as { kinds: number[] }).kinds[0] === 1059) onevent = handlers.onevent;
+					return { close: jest.fn() };
+				},
+			};
+			const session = {
+				getGroups: jest.fn(async () => []),
+				joinGroup: jest.fn(async () => ({ mlsGroupId: "room" })),
+			} as unknown as MlsSession;
+			inbox = openInbox(session, secretKeySigner(new Uint8Array(32)), ["wss://r"], {}, pool, { welcomeMaxAgeS: 180 });
+			const trueNowS = Math.floor(Date.now() / 1000) - 300;
+			(nip59.unwrapEvent as jest.Mock).mockReturnValue({ kind: 444, created_at: trueNowS });
+
+			onevent?.({ id: "wrap-now", kind: 1059, tags: [], content: "", pubkey: "x", sig: "", created_at: 0 } as unknown as NostrEvent);
+			await jest.advanceTimersByTimeAsync(0);
+
+			expect(session.joinGroup).toHaveBeenCalledTimes(1);
+		});
 	});
 });
