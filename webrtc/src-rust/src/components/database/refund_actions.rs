@@ -37,6 +37,19 @@ pub(crate) fn clean_destination(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_string())
 }
 
+/// Whether a pasted destination's own checksum holds (sweep F14): any bech32 or bech32m string
+/// (addresses and Lightning invoices, whatever their prefix, so XBT's work too) or a base58check
+/// address. A copy that gained, lost or changed a character fails here instead of in the
+/// lawyer's wallet. The prefix and amount are not judged: the lawyer's wallet does that.
+pub(crate) fn destination_checks_out(destination: &str) -> bool {
+    use bitcoin::bech32::primitives::decode::CheckedHrpstring;
+    use bitcoin::bech32::{Bech32, Bech32m};
+
+    CheckedHrpstring::new::<Bech32>(destination).is_ok()
+        || CheckedHrpstring::new::<Bech32m>(destination).is_ok()
+        || bitcoin::base58::decode_check(destination).is_ok()
+}
+
 /// The status a refund moves to when the client supplies a destination, or `None` when the
 /// destination is locked: once the lawyer has said it was sent the money went to the old one.
 pub(crate) fn status_after_destination(status: &str) -> Option<&'static str> {
@@ -201,6 +214,14 @@ pub async fn give_destination(
         code,
         message: "Paste one address or one Lightning invoice, with no spaces".to_string(),
     })?;
+    if !destination_checks_out(&destination) {
+        return Err(ApiError::Coded {
+            status: StatusCode::BAD_REQUEST,
+            code: "DESTINATION_TYPO",
+            message: "That address or invoice has a typo in it. Copy it again from your wallet."
+                .to_string(),
+        });
+    }
 
     let mut tx = pool.begin().await?;
     let row = load_for(&mut tx, refund_id, Party::Client, i64::from(claims.user_id)).await?;
@@ -317,6 +338,63 @@ pub async fn refund_for_booking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Sweep F14: a destination whose checksum fails is refused before the lawyer sees it.
+    mod checksum {
+        use super::super::destination_checks_out;
+        use bitcoin::bech32::{self, Bech32, Hrp};
+
+        /// A bech32 string the length of a real invoice, under a prefix that isn't Bitcoin's.
+        fn invoice(hrp: &str) -> String {
+            let data: Vec<u8> = (0..230u32).map(|i| (i * 7 % 256) as u8).collect();
+            bech32::encode::<Bech32>(Hrp::parse(hrp).unwrap(), &data).unwrap()
+        }
+
+        #[test]
+        fn takes_good_addresses_and_invoices_whatever_their_prefix() {
+            for good in [
+                "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080".to_string(),
+                "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4".to_string(),
+                // taproot (bech32m)
+                "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0".to_string(),
+                // legacy base58check
+                "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2".to_string(),
+                invoice("lnbcrt30u"),
+                invoice("lnxbt30u"),
+                invoice("lnbcrt30u").to_uppercase(),
+            ] {
+                assert!(destination_checks_out(&good), "refused a good one: {good}");
+            }
+        }
+
+        #[test]
+        fn refuses_a_copy_that_gained_or_lost_characters() {
+            let inv = invoice("lnbcrt30u");
+            // What the terminal copy did in X6: extra q's in a long run.
+            let extra_q = inv.replacen("qq", "qqqq", 1);
+            let extra_q = if extra_q == inv {
+                format!("{}q{}", &inv[..60], &inv[60..])
+            } else {
+                extra_q
+            };
+            let one_off = {
+                let mut c: Vec<char> = inv.chars().collect();
+                let i = c.len() - 9;
+                c[i] = if c[i] == 'q' { 'p' } else { 'q' };
+                c.into_iter().collect::<String>()
+            };
+            for bad in [
+                extra_q,
+                one_off,
+                inv[..inv.len() - 1].to_string(),
+                "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt081".to_string(),
+                "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN3".to_string(),
+                "hello".to_string(),
+            ] {
+                assert!(!destination_checks_out(&bad), "took a broken one: {bad}");
+            }
+        }
+    }
 
     #[test]
     fn clean_destination_trims() {

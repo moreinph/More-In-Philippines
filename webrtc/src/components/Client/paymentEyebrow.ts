@@ -17,7 +17,7 @@ export function paymentEyebrow(step: PaymentStep, method: string | null): string
     : step === "probono-entry" ? "Redeem Pro Bono Code"
     : step === "lightning" ? "Pay in Bitcoin · Lightning"
     : step === "slot-unavailable" ? "Slot no longer available"
-    : step === "error" ? "Something went wrong"
+    : step === "error" ? "Pay in Bitcoin"
     : step === "return" ? "Pay in Bitcoin · Confirming payment"
     : "Booking Confirmed";
 }

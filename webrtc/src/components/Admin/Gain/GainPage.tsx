@@ -1,15 +1,16 @@
 // The lawyer's Gain tab: the monthly pro bono quota and code generator, and a Payment Log of the
-// five most recent on-chain payments.
+// five most recent payments that reached the lawyer.
 //
 // This runs when a lawyer opens the Gain tab. It goes wrong as: "Could not load your lawyer
 // profile." (the account lookup failed, so nothing below it loads), the payment log showing an error
 // such as "Failed to load payment history" because the payment server could not be reached, or
-// "No payments yet." for a lawyer who was paid (only on-chain payments are listed, not Lightning).
+// "No payments yet." for a lawyer who was paid (sweep F11: it read the caller's payments as a client).
 
 import { useEffect, useState } from 'react';
 import { Box, Container, Typography, Chip, Alert, Skeleton } from '@mui/material';
 import api from '../../Utils/apiClient';
-import { PAYWALL_SERVER_URL } from '../../../config/api';
+import { paywallFetch } from '../../Utils/paywallClient';
+import { lawyerRailLabel, type PaymentRail } from '../../Client/historyServiceLabel';
 import { CollapsibleSection } from '../../Utils/LawyerPrimitives';
 import MonthlyProBonoCodeManager from '../../ProfileSettings/components/ProBonoCodeManager';
 import { useIsEmbedded } from '../../../hooks/useAppNavigate';
@@ -17,33 +18,26 @@ import { embedRowsSx, embedSectionSx, embedTitleSx } from '../../Routes/embedPat
 import { usePageTitle } from '../../Chat/unreadTitle';
 import { EmbedRowSkeletons } from '../../Routes/EmbedSkeletons';
 
-interface OnchainPayment {
-  payment_id: number;
-  address: string;
-  amount_received_sats: number;
-  platform_fee_sats: number;
-  lawyer_amount_sats: number;
-  paid: boolean;
+/** A payment that reached the lawyer, from `GET /lawyer-payments` (paywall). */
+interface LawyerPayment {
+  /** Unique across payments and unmatched static payments. */
+  key: string;
+  amount_sats: number;
+  rail: PaymentRail;
+  /** `refund`: money that couldn't book, owed back; `unmatched`: a static payment no booking
+   * claimed, sender unknown (sweep F10). */
+  status: 'paid' | 'pending' | 'refund' | 'unmatched';
   txid: string | null;
-  status: 'forwarded' | 'paid' | 'confirming' | 'expired' | 'waiting';
-  expired: boolean;
-  expires_at: string;
 }
 
-const STATUS_TONE: Record<OnchainPayment['status'], string> = {
-  forwarded: 'success.main',
-  paid: 'info.main',
-  confirming: 'warning.main',
-  expired: 'text.secondary',
-  waiting: 'text.secondary',
+const STATUS_LABEL: Record<LawyerPayment['status'], string> = {
+  paid: 'Paid', pending: 'Pending', refund: 'Refund owed', unmatched: 'Matched no booking',
 };
-
-const STATUS_COLOR: Record<OnchainPayment['status'], 'success' | 'info' | 'warning' | 'default'> = {
-  forwarded: 'success',
-  paid: 'info',
-  confirming: 'warning',
-  expired: 'default',
-  waiting: 'default',
+const STATUS_TONE: Record<LawyerPayment['status'], string> = {
+  paid: 'success.main', pending: 'warning.main', refund: 'error.main', unmatched: 'info.main',
+};
+const STATUS_CHIP: Record<LawyerPayment['status'], 'success' | 'warning' | 'error' | 'info'> = {
+  paid: 'success', pending: 'warning', refund: 'error', unmatched: 'info',
 };
 
 /**
@@ -54,17 +48,17 @@ const STATUS_COLOR: Record<OnchainPayment['status'], 'success' | 'info' | 'warni
  * The pro-bono generator reuses the real, already backend-wired
  * `MonthlyProBonoCodeManager`, the only place codes are generated.
  *
- * The payment log is real data from `GET /user-onchain-payments` (paywall
- * server), capped server-side at the 5 most recent — no fabricated rows, no
- * Lightning-invoice history (no list endpoint exists for that yet).
+ * The payment log is real data from `GET /lawyer-payments` (paywall server):
+ * the signed-in lawyer's 5 most recent payments that received money, every
+ * route, no fabricated rows.
  */
-// Shows pro bono codes and the lawyer's recent on-chain payments. The payment log is read from the
+// Shows pro bono codes and the lawyer's recent payments. The payment log is read from the
 // payment server, so it can fail on its own while the rest of the page loads.
 export default function GainPage() {
   usePageTitle("Gain");
   const embedded = useIsEmbedded();
   const [lawyerId, setLawyerId] = useState<number | null>(null);
-  const [payments, setPayments] = useState<OnchainPayment[]>([]);
+  const [payments, setPayments] = useState<LawyerPayment[]>([]);
   const [paymentsLoading, setPaymentsLoading] = useState(true);
   const [paymentsError, setPaymentsError] = useState<string | null>(null);
 
@@ -90,9 +84,9 @@ export default function GainPage() {
       setPaymentsLoading(true);
       setPaymentsError(null);
       try {
-        const res = await fetch(`${PAYWALL_SERVER_URL}/user-onchain-payments?lawyer_id=${lawyerId}`);
+        const res = await paywallFetch('/lawyer-payments');
         if (!res.ok) throw new Error('Failed to load payment history');
-        const rows: OnchainPayment[] = await res.json();
+        const rows: LawyerPayment[] = await res.json();
         if (mounted) setPayments(rows);
       } catch (err) {
         if (mounted) setPaymentsError(err instanceof Error ? err.message : 'Failed to load payment history');
@@ -148,28 +142,29 @@ export default function GainPage() {
               ) : (
                 <Box sx={embedRowsSx}>
                   {payments.map((p) => (
-                    <Box key={p.payment_id} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minHeight: 56, py: 1 }}>
+                    <Box key={p.key} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minHeight: 56, py: 1 }}>
                       <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Typography sx={{ fontSize: 13, fontWeight: 600, color: STATUS_TONE[p.status], textTransform: 'capitalize' }}>{p.status}</Typography>
+                        <Typography sx={{ fontSize: 13, fontWeight: 600, color: STATUS_TONE[p.status] }}>{STATUS_LABEL[p.status]}</Typography>
+                        <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>{lawyerRailLabel(p.rail)}</Typography>
                         <Typography noWrap sx={{ fontFamily: '"DM Mono", monospace', fontSize: 12, color: 'text.secondary' }}>
                           {p.txid || '—'}
                         </Typography>
                       </Box>
                       <Typography sx={{ fontFamily: '"DM Mono", monospace', fontSize: 15, fontWeight: 500, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
-                        {p.lawyer_amount_sats.toLocaleString()} sats
+                        {p.amount_sats.toLocaleString()} sats
                       </Typography>
                     </Box>
                   ))}
                 </Box>
               )}
               <Typography variant="body2" color="text.secondary">
-                Your consultation payments forwarded to your account. No running total is shown, by design.
+                Consultation payments that reached your wallet. No running total is shown, by design.
               </Typography>
             </Box>
           ) : (
           <CollapsibleSection
             label="Payment Log"
-            description="Your 5 most recent on-chain payments."
+            description="Your 5 most recent payments."
             countLabel={paymentsLoading ? '…' : `${payments.length} payment${payments.length === 1 ? '' : 's'}`}
           >
             {paymentsLoading ? (
@@ -186,7 +181,7 @@ export default function GainPage() {
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                 {payments.map((p) => (
                   <Box
-                    key={p.payment_id}
+                    key={p.key}
                     sx={{
                       display: 'flex',
                       flexWrap: 'wrap',
@@ -199,9 +194,12 @@ export default function GainPage() {
                     }}
                   >
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexShrink: 0 }}>
-                      <Chip label={p.status} size="small" color={STATUS_COLOR[p.status]} sx={{ flexShrink: 0, textTransform: 'capitalize' }} />
+                      <Chip label={STATUS_LABEL[p.status]} size="small" color={STATUS_CHIP[p.status]} sx={{ flexShrink: 0 }} />
                       <Typography variant="body2" sx={{ fontWeight: 600, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
-                        {p.lawyer_amount_sats.toLocaleString()} sats
+                        {p.amount_sats.toLocaleString()} sats
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0 }}>
+                        {lawyerRailLabel(p.rail)}
                       </Typography>
                     </Box>
                     <Typography

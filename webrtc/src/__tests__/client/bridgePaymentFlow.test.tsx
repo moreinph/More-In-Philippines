@@ -90,7 +90,7 @@ const wait = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsy
 
 async function toMethodStep(over: Record<string, unknown> = {}) {
   renderModal(over);
-  fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+  fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await screen.findByText("BTC → XBT");
 }
@@ -109,7 +109,7 @@ describe("Choose how to pay: the BTC → XBT card", () => {
   it("shows four ways to pay in a 2×2 and never pre-picks the bridge", async () => {
     await toMethodStep();
     const radios = screen.getAllByRole("radio").map((r) => r.closest("label")?.textContent ?? "");
-    const titles = ["Lightning offer", "XBTPay", "BTC → XBT", "Your own Bitcoin wallet"];
+    const titles = ["Lightning offer", "XBTPay", "BTC → XBT", "Your own XBT wallet"];
     titles.forEach((t, i) => expect(radios[radios.length - 4 + i]).toContain(t));
     expect(screen.getByRole("radio", { name: /Lightning offer/ })).toBeChecked();
     expect(screen.getByRole("radio", { name: /BTC → XBT/ })).not.toBeChecked();

@@ -2350,7 +2350,7 @@
               "(function(){",
               "    pm.test(\"Status code is 200\", function () { pm.response.to.have.status(200); });",
               "    const r = pm.response.json();",
-              "    pm.test(\"pending, destination echoed back trimmed\", function () { pm.expect(r.status).to.eql(\"pending\"); pm.expect(r.refund_destination).to.eql(\"xbt1qfixturerefunddestination\"); pm.expect(r.settled_at).to.eql(null); });",
+              "    pm.test(\"pending, destination echoed back trimmed\", function () { pm.expect(r.status).to.eql(\"pending\"); pm.expect(r.refund_destination).to.eql(\"xbt1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpxchr2c\"); pm.expect(r.settled_at).to.eql(null); });",
               "})();"
             ]
           }
@@ -2381,7 +2381,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n    \"destination\": \"  xbt1qfixturerefunddestination \"\n}",
+          "raw": "{\n    \"destination\": \"  xbt1qqyqszqgpqyqszqgpqyqszqgpqyqszqgpxchr2c \"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -2459,7 +2459,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n    \"destination\": \"xbt1qstolen\"\n}",
+          "raw": "{\n    \"destination\": \"xbt1qqgpqyqszqgpqyqszqgpqyqszqgpqyqszhu3xpw\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -2604,7 +2604,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n    \"destination\": \"xbt1qtoolate\"\n}",
+          "raw": "{\n    \"destination\": \"xbt1qqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrkvs8t0\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -3123,7 +3123,7 @@
             "exec": [
               "(function(){",
               "    pm.test(\"Status code is 200\", function () { pm.response.to.have.status(200); });",
-              "    pm.test(\"still waiting, destination kept\", function () { const r = pm.response.json(); pm.expect(r.status).to.eql(\"awaiting_original_confirmation\"); pm.expect(r.refund_destination).to.eql(\"xbt1qearly\"); });",
+              "    pm.test(\"still waiting, destination kept\", function () { const r = pm.response.json(); pm.expect(r.status).to.eql(\"awaiting_original_confirmation\"); pm.expect(r.refund_destination).to.eql(\"xbt1qqszqgpqyqszqgpqyqszqgpqyqszqgpqykuhzvn\"); });",
               "})();"
             ]
           }
@@ -3154,7 +3154,7 @@
         },
         "body": {
           "mode": "raw",
-          "raw": "{\n    \"destination\": \"xbt1qearly\"\n}",
+          "raw": "{\n    \"destination\": \"xbt1qqszqgpqyqszqgpqyqszqgpqyqszqgpqykuhzvn\"\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -3297,6 +3297,83 @@
         "body": {
           "mode": "raw",
           "raw": "{\n    \"lawyer_id\": 24,\n    \"start_time\": \"2027-03-05T09:00:00Z\",\n    \"end_time\": \"2027-03-05T10:00:00Z\",\n    \"onchain_payment_id\": 9105\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "400 - an XBTPay on-chain payment only seen, not confirmed, cannot book",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "(function(){",
+              "    const CryptoJS = require('crypto-js');",
+              "    const payload = {",
+              "        sub: 'npub1bookingclient0027',",
+              "        user_id: 27,",
+              "        role: 'client',",
+              "        exp: Math.floor(Date.now() / 1000) + 3600,",
+              "        token_type: 'access'",
+              "    };",
+              "    const secret = pm.environment.get('JWT_SECRET');",
+              "    if (!secret) { throw new Error('JWT_SECRET is not set in environment'); }",
+              "    const header = { alg: 'HS256', typ: 'JWT' };",
+              "    function base64url(source) {",
+              "        return CryptoJS.enc.Base64.stringify(source).replace(/=+$/, '').replace(/\\+/g, '-').replace(/\\//g, '_');",
+              "    }",
+              "    const encodedHeader = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(header)));",
+              "    const encodedPayload = base64url(CryptoJS.enc.Utf8.parse(JSON.stringify(payload)));",
+              "    const signature = CryptoJS.HmacSHA256(encodedHeader + '.' + encodedPayload, secret);",
+              "    pm.request.headers.upsert({ key: 'Authorization', value: 'Bearer ' + encodedHeader + '.' + encodedPayload + '.' + base64url(signature) });",
+              "})();"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "(function(){",
+              "    pm.test(\"Status code is 400\", function () { pm.response.to.have.status(400); });",
+              "    pm.test(\"message says the payment has not been received\", function () { pm.expect(pm.response.json().error).to.include(\"not been received\"); });",
+              "})();"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/db_api/add_booked_slot",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "db_api",
+            "add_booked_slot"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n    \"lawyer_id\": 24,\n    \"start_time\": \"2027-03-05T17:00:00Z\",\n    \"end_time\": \"2027-03-05T18:00:00Z\",\n    \"onchain_payment_id\": 9107\n}",
           "options": {
             "raw": {
               "language": "json"

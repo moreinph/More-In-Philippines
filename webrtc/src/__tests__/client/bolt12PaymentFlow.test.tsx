@@ -88,7 +88,7 @@ const resumeRecord = (over: Partial<PendingPayment> = {}): PendingPayment => ({
 
 async function proceedToPayment(over: Record<string, unknown> = {}) {
   renderModal(over);
-  fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+  fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await clickContinue();
   fireEvent.click(await screen.findByRole("checkbox"));
@@ -120,7 +120,7 @@ describe("Lightning offer payment: what the screen says", () => {
 describe("Lightning offer payment over time", () => {
   it("keeps the receipt box open after the invoice expires, and still books with the receipt", async () => {
     renderModal();
-    fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+    fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await clickContinue();
     fireEvent.click(await screen.findByRole("checkbox"));

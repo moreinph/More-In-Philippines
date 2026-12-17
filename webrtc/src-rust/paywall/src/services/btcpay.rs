@@ -341,6 +341,10 @@ pub struct XbtInvoice {
     pub address: Option<String>,
 }
 
+/// What a client sees when the lawyer's XBTPay can't be reached (sweep X7).
+pub const XBTPAY_UNREACHABLE_MESSAGE: &str =
+    "XBTPay can't be reached right now. Try again in a few minutes, or choose another way to pay.";
+
 impl BtcPayClient {
     pub fn new(base_url: String, api_key: String, store_id: String) -> Self {
         let http_client = Client::builder()
@@ -475,7 +479,11 @@ impl BtcPayClient {
             .header("Authorization", self.auth_header())
             .send()
             .await
-            .map_err(|e| format!("Could not reach the store server: {e}"))?;
+            .map_err(|e| {
+                // The error names the request URL, store id included: log it, never send it (X7).
+                tracing::warn!(error = %e, "store server unreachable");
+                XBTPAY_UNREACHABLE_MESSAGE.to_string()
+            })?;
         let status = response.status();
         if !status.is_success() {
             tracing::warn!(%status, %url, "store server refused a read");
@@ -819,8 +827,10 @@ pub(crate) fn onchain_status_from(
             amount_sats: None,
             is_settled: false,
             covered: false,
+            confirmed: false,
             due_sats: None,
             paid_via: None,
+            references: Vec::new(),
         };
     };
     // An Invalid payment (replaced or double-spent) is money that never arrived.
@@ -850,8 +860,13 @@ pub(crate) fn onchain_status_from(
         amount_sats: Some(received),
         is_settled: covered && (all_confirmed || invoice_status == "Settled"),
         covered,
+        confirmed: all_confirmed || invoice_status == "Settled",
         due_sats: Some(due),
         paid_via: Some(via),
+        references: valid
+            .iter()
+            .map(|p| (payment_reference(via, &p.id), coin_to_sats(&p.value)))
+            .collect(),
     }
 }
 
@@ -864,10 +879,15 @@ pub struct OnchainStatus {
     pub is_settled: bool,
     /// The whole fee has arrived (confirmed or not); false while a payment is short of it.
     pub covered: bool,
+    /// Every valid payment is in a block (or XBTPay settled the invoice): none can be replaced.
+    pub confirmed: bool,
     /// What is left of the fee; never XBTPay's own due, which can include its network fee.
     pub due_sats: Option<i64>,
     /// "onchain" or "lightning" once a payment is in hand.
     pub paid_via: Option<&'static str>,
+    /// Every valid payment as (reference, sats), in XBTPay's order: a fee paid in two goes has
+    /// two (sweep F13). `txid` is the first of them.
+    pub references: Vec<(String, i64)>,
 }
 
 // ==================== LNURL Resolution ====================
@@ -1036,6 +1056,9 @@ pub async fn create_btcpay_onchain_payment(
     btcpay_invoice_id: String,
     address: String,
     expires_at: chrono::DateTime<chrono::Utc>,
+    // The client's held slot, as they sent it: the XBTPay watcher books it only after checking
+    // it is still this client's own hold with this lawyer (F10).
+    slot_id: Option<i64>,
 ) -> Result<i32, sqlx::Error> {
     // NOTE: `forwarded = TRUE` at creation is intentional. On-chain payments now land
     // directly in the lawyer's OWN BTCPay store (the invoice is created there), so there
@@ -1046,8 +1069,9 @@ pub async fn create_btcpay_onchain_payment(
     let result = sqlx::query(
         r#"
         INSERT INTO btcpay_onchain_payments
-        (lawyer_id, client_id, btcpay_invoice_id, address, paid, forwarded, created_at, expires_at)
-        VALUES ($1, $2, $3, $4, FALSE, TRUE, CURRENT_TIMESTAMP, $5)
+        (lawyer_id, client_id, btcpay_invoice_id, address, paid, forwarded, created_at, expires_at,
+         slot_id)
+        VALUES ($1, $2, $3, $4, FALSE, TRUE, CURRENT_TIMESTAMP, $5, $6)
         RETURNING id
         "#,
     )
@@ -1056,6 +1080,7 @@ pub async fn create_btcpay_onchain_payment(
     .bind(&btcpay_invoice_id)
     .bind(&address)
     .bind(expires_at)
+    .bind(slot_id)
     .fetch_one(db)
     .await?;
 
@@ -1612,6 +1637,22 @@ pub async fn create_xbtpay_user(
 mod tests {
     use super::*;
 
+    // Sweep X7: a dead XBTPay must not show the client the store's URL or id.
+    #[tokio::test]
+    async fn unreachable_xbtpay_names_no_url_or_store_id() {
+        let client = BtcPayClient::new(
+            "http://127.0.0.1:9".to_string(),
+            "key".to_string(),
+            "STOREID46wWFgqm".to_string(),
+        )
+        .with_asset(StoreAsset::Xbt);
+        let err = client.create_xbt_invoice(3000, None).await.unwrap_err();
+        assert_eq!(err.code, "XBTPAY_UNREACHABLE");
+        assert_eq!(err.message, XBTPAY_UNREACHABLE_MESSAGE);
+        assert!(!err.message.contains("STOREID46wWFgqm"));
+        assert!(!err.message.contains("127.0.0.1"));
+    }
+
     #[test]
     fn test_lightning_address() {
         let url = resolve_lnurl_endpoint("alice@getalby.com").unwrap();
@@ -1992,6 +2033,28 @@ mod xbtpay_tests {
     }
 
     const FEE: Option<i64> = Some(3_000);
+
+    // Sweep F13: a fee paid in two goes lists both transactions, not just the first; a replaced
+    // (Invalid) payment is left out.
+    #[test]
+    fn every_valid_payment_is_a_reference() {
+        let s = onchain_status_from(
+            "Settled",
+            FEE,
+            &chain_payments(
+                "0",
+                &[
+                    ("0.00002000", "Settled"),
+                    ("0.00000500", "Invalid"),
+                    ("0.00011000", "Settled"),
+                ],
+            ),
+        );
+        assert_eq!(
+            s.references,
+            vec![("tx0".to_string(), 2_000), ("tx2".to_string(), 11_000)]
+        );
+    }
 
     #[test]
     fn partial_payment_confirmed_is_not_settled() {

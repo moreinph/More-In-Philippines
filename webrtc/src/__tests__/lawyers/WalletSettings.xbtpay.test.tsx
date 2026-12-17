@@ -108,7 +108,14 @@ describe("Wallet tab: XBTPay store", () => {
   it("keeps the Bitcoin address field", () => {
     render(<MemoryRouter><Harness /></MemoryRouter>);
 
-    expect(screen.getByLabelText("Bitcoin address")).toBeInTheDocument();
+    expect(screen.getByLabelText("XBT address")).toBeInTheDocument();
+  });
+
+  // Sweep F5: a shared wallet lets XBTPay hand out the static address.
+  it("asks for a wallet separate from the XBTPay store's for the address", () => {
+    render(<MemoryRouter><Harness /></MemoryRouter>);
+
+    expect(screen.getByText(/Use a different wallet from your XBTPay store's/)).toBeInTheDocument();
   });
 
   it("checks the store after saving with only a store ID and key", async () => {

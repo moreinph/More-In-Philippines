@@ -76,7 +76,7 @@ export default function PhoneMethodChoice({ lawyerBadged, canUseCode, payUnavail
           disabled={!payOpen}
           notSetUp={PAYMENTS_ENABLED && payUnavailable}
           title="Pay for this consult"
-          hint={PAYMENTS_ENABLED ? 'Pay in Bitcoin.' : 'Payments are off on this server.'}
+          hint={PAYMENTS_ENABLED ? 'Pay in Bitcoin (XBT).' : 'Payments are off on this server.'}
           onClick={() => onMethod('pay')}
         />
         {PAYMENTS_ENABLED && payUnavailable && (

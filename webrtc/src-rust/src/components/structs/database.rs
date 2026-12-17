@@ -144,6 +144,8 @@ pub struct ClientBookingWithLawyerNpub {
     pub pending_reschedule: Option<Json<PendingReschedulePreview>>,
     /// An open (non-cancelled) refund record against this booking, if any.
     pub pending_refund: Option<Json<PendingRefundPreview>>,
+    /// A hold the sweeper cancelled because it ran out unpaid: never a booking.
+    pub lapsed: bool,
 }
 
 /// One page of a client's past consultations (`scope=completed` or `scope=cancelled` on

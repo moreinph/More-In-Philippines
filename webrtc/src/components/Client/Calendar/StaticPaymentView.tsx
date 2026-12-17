@@ -33,7 +33,7 @@ export default function StaticPaymentView({ info, compact = false, footerBg }: {
         compact={compact}
         footerBg={footerBg}
         qrSvg={info.qrSvg}
-        qrCaption="Scan with any Bitcoin wallet"
+        qrCaption="Scan with an XBT wallet"
         footer={compact ? <OpenInWalletButton fullWidth href={info.bip21} /> : undefined}
         lead={
           <AmountBlock label="Send exactly" sats={info.amountSats}
@@ -47,7 +47,9 @@ export default function StaticPaymentView({ info, compact = false, footerBg }: {
             } />
         }
       >
-        <CopyField wrap label="Lawyer's Bitcoin address" value={info.address} copyLabel="Copy address" />
+        <CopyField wrap label="Lawyer's XBT address" value={info.address} copyLabel="Copy address" />
+        {/* The static route is XBT: a regular wallet pays BTC the lawyer never sees (sweep F3). */}
+        <Notice tone="warning">A regular Bitcoin wallet will send the wrong coin.</Notice>
         <Notice tone="info">
           Send exactly {sats} sats, in one payment. It is a few sats under {fee} so we can match it to your
           booking: a different amount, or a payment split in two, can&apos;t be matched.

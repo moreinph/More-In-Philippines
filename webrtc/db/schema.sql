@@ -5745,6 +5745,7 @@ CREATE INDEX IF NOT EXISTS idx_refund_requests_chain_watch
 --   9104  XBTPay on-chain, settled     -> books; cancelling opens an on-chain refund
 --   9105  XBTPay, not seen yet         -> refused (400)
 --   9106  XBTPay Lightning, settled    -> books; cancelling opens a Lightning refund
+--   9107  XBTPay on-chain, seen at 0 confirmations, not paid -> refused (400, sweep X2/X3)
 -- ============================================================
 
 -- Mirror of db/migrations/137_screening_form_downloaded_at.sql. When a lawyer first saves an
@@ -6036,3 +6037,36 @@ ALTER TABLE public.calendar_sources DROP CONSTRAINT IF EXISTS calendar_sources_l
 ALTER TABLE public.calendar_sources DROP CONSTRAINT IF EXISTS calendar_sources_owner_fkey;
 ALTER TABLE public.calendar_sources ADD CONSTRAINT calendar_sources_owner_fkey
     FOREIGN KEY (lawyer_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+-- Mirror of db/migrations/151_payment_watcher.sql. The XBTPay watcher's resolution column,
+-- unmatched static payments, and refunds a system opened (sweep F10).
+
+ALTER TABLE public.btcpay_onchain_payments ADD COLUMN IF NOT EXISTS resolution text;
+ALTER TABLE public.btcpay_onchain_payments DROP CONSTRAINT IF EXISTS btcpay_onchain_payments_resolution_check;
+ALTER TABLE public.btcpay_onchain_payments ADD CONSTRAINT btcpay_onchain_payments_resolution_check
+    CHECK (resolution IS NULL OR resolution IN ('booked', 'stray', 'dead'));
+CREATE INDEX IF NOT EXISTS ix_btcpay_onchain_payments_xbtpay_open
+    ON public.btcpay_onchain_payments (created_at)
+    WHERE resolution IS NULL AND watch_status IS NULL AND bolt12_invoice IS NULL
+      AND bridge_status IS NULL;
+
+CREATE TABLE IF NOT EXISTS public.unmatched_payments (
+    id          bigserial PRIMARY KEY,
+    lawyer_id   integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    address     text    NOT NULL,
+    txid        text    NOT NULL,
+    vout        integer NOT NULL,
+    amount_sats bigint  NOT NULL,
+    height      integer,
+    seen_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (txid, vout)
+);
+CREATE INDEX IF NOT EXISTS ix_unmatched_payments_lawyer ON public.unmatched_payments (lawyer_id, seen_at DESC);
+
+ALTER TABLE public.refund_requests DROP CONSTRAINT IF EXISTS rr_cancelled_by_check;
+ALTER TABLE public.refund_requests ADD CONSTRAINT rr_cancelled_by_check
+    CHECK (cancelled_by IN ('client', 'lawyer', 'system'));
+
+-- Sweep wording round: a hold the sweeper cancelled because it ran out unpaid. The client's
+-- booking card says "Expired · not paid" for it instead of "Cancelled".
+ALTER TABLE public.lawyer_time_slots ADD COLUMN IF NOT EXISTS lapsed_at timestamptz;

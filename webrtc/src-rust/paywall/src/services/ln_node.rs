@@ -13,8 +13,8 @@ use std::time::Duration;
 
 const INVALID_OFFER_MSG: &str =
     "This offer isn't valid. Copy it again with your dashboard's copy button.";
-const LAWYER_UNREACHABLE_MSG: &str =
-    "The lawyer's node didn't answer. Check that it's online and has a channel.";
+/// Shown to the lawyer by Test offer. On 14 Dec the cause was a missing peer, not a channel (F4).
+const LAWYER_UNREACHABLE_MSG: &str = "Your node didn't answer. Check that it's online and that other nodes can reach it: a public address, or a channel to a well-connected node.";
 const FIXED_AMOUNT_MSG: &str =
     "Make the offer for any amount. MoreInLaw asks for your consultation fee each time.";
 const WRONG_CHAIN_MSG: &str = "This offer is for a different network.";

@@ -24,8 +24,8 @@ jest.mock("../../components/Utils/apiClient", () => ({
     get: jest.fn(() => Promise.resolve({ data: { user: { id: 42 } } })),
     post: (...a: unknown[]) => mockApiPost(...a),
   },
-  extractApiError: jest.fn(() => "error"),
-  extractApiErrorCode: jest.fn(() => undefined),
+  extractApiError: jest.fn((e: { response?: { data?: { error?: string } } }) => e?.response?.data?.error ?? "error"),
+  extractApiErrorCode: jest.fn((e: { response?: { data?: { code?: string } } }) => e?.response?.data?.code),
 }));
 
 jest.mock("../../components/Utils/AlertContext", () => ({
@@ -171,7 +171,7 @@ describe("XBTPay payment through the modal", () => {
 
   async function startPayment() {
     renderModal();
-    fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+    fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await clickContinue();
     fireEvent.click(await screen.findByRole("checkbox"));
@@ -189,35 +189,36 @@ describe("XBTPay payment through the modal", () => {
     open.mockRestore();
   });
 
-  it("shows a detected on-chain payment as booked, with the payment still confirming", async () => {
+  // Sweep X2/X3: seen at 0 confirmations books nothing; the time stays held until 1 confirmation.
+  it("shows a payment seen but not confirmed as seen, with the time held and nothing booked", async () => {
     await startPayment();
     status = { ...status, status: "confirming", txid: "abc123", paid_via: "onchain", amount_received_sats: 50000 };
     await poll();
-    expect(await screen.findByText("You're booked.")).toBeInTheDocument();
-    expect(screen.getByText("Payment sent")).toBeInTheDocument();
-    expect(screen.getByText("Payment confirming.")).toBeInTheDocument();
+    expect(await screen.findByText("Your time is held.")).toBeInTheDocument();
+    expect(screen.getByText(/Waiting for 1 confirmation\./)).toBeInTheDocument();
+    expect(screen.getByText(/you'll be booked and notified when it confirms/)).toBeInTheDocument();
+    expect(screen.queryByText("You're booked.")).not.toBeInTheDocument();
+    expect(mockApiPost).not.toHaveBeenCalledWith("/db_api/add_booked_slot", expect.anything());
+    expect(screen.getAllByText("Payment seen").length).toBeGreaterThan(0);
     expect(screen.getByText("Sent")).toBeInTheDocument();
     expect(screen.getByText("50,000 sats")).toBeInTheDocument();
-    expect(screen.getByText("On-chain, confirming")).toBeInTheDocument();
     expect(screen.getByText("abc123")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /abc123/ })).not.toBeInTheDocument();
-    expect(screen.queryByText("Payment detected")).not.toBeInTheDocument();
-    expect(screen.queryByText("Your booking is confirmed.")).not.toBeInTheDocument();
-    expect(screen.queryByText("Payment received")).not.toBeInTheDocument();
     noSteps();
     expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
   });
 
-  it("drops the confirming note once the payment settles", async () => {
+  it("books and says You're booked once the payment confirms", async () => {
     await startPayment();
     status = { ...status, status: "confirming", txid: "abc123", paid_via: "onchain", amount_received_sats: 50000 };
     await poll();
-    expect(await screen.findByText("Payment confirming.")).toBeInTheDocument();
+    await screen.findByText("Your time is held.");
     status = { ...status, status: "paid", paid: true };
     await poll();
-    expect(await screen.findByText("Payment received")).toBeInTheDocument();
-    expect(screen.queryByText("Payment confirming.")).not.toBeInTheDocument();
+    expect(await screen.findByText("You're booked.")).toBeInTheDocument();
+    expect(screen.getByText("Payment received")).toBeInTheDocument();
+    expect(screen.queryByText("Your time is held.")).not.toBeInTheDocument();
     expect(screen.getByText("On-chain, confirmed in 1 block")).toBeInTheDocument();
+    expect(mockApiPost.mock.calls.filter(([u]) => u === "/db_api/add_booked_slot")).toHaveLength(1);
   });
 
   it("books the slot and shows a settled on-chain payment as booked", async () => {
@@ -235,6 +236,50 @@ describe("XBTPay payment through the modal", () => {
       "/db_api/add_booked_slot",
       expect.objectContaining({ lawyer_id: 7, onchain_payment_id: XBTPAY_INVOICE.id }),
     );
+  });
+
+  const conflict = (code: string, error: string) =>
+    Promise.reject({ isAxiosError: true, message: "409", response: { status: 409, data: { error, code, details: {} } } });
+
+  // Sweep F18: a payment the watcher already turned into a refund must not book a fresh hold.
+  it("says a late payment is being refunded, and doesn't show the slot as taken", async () => {
+    await startPayment();
+    mockApiPost.mockImplementation((url: string) =>
+      url === "/db_api/add_booked_slot"
+        ? conflict("PAYMENT_NOT_FOR_THIS_BOOKING", "This payment arrived after your time was released, so it can't book. It is being refunded to you: see My Consultations.")
+        : Promise.resolve({ data: {} }));
+    status = { ...status, status: "paid", paid: true, txid: "abc123", paid_via: "onchain", amount_received_sats: 50000 };
+    await poll();
+    expect(await screen.findByText("Payment arrived late")).toBeInTheDocument();
+    expect(screen.getByText(/It is being refunded to you/)).toBeInTheDocument();
+    expect(screen.queryByText("You're booked.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Someone else booked this time slot")).not.toBeInTheDocument();
+  });
+
+  // The watcher can book a paid payment before the open tab does.
+  it("shows You're booked when the watcher booked the payment first", async () => {
+    await startPayment();
+    mockApiPost.mockImplementation((url: string) =>
+      url === "/db_api/add_booked_slot"
+        ? conflict("PAYMENT_ALREADY_BOOKED", "This payment has already booked your consultation.")
+        : Promise.resolve({ data: {} }));
+    status = { ...status, status: "paid", paid: true, txid: "abc123", paid_via: "onchain", amount_received_sats: 50000 };
+    await poll();
+    expect(await screen.findByText("You're booked.")).toBeInTheDocument();
+    expect(screen.queryByText("Someone else booked this time slot")).not.toBeInTheDocument();
+  });
+
+  // Sweep F13: a fee paid in two goes lists both transactions on the receipt.
+  it("lists every transaction of a fee paid in two goes", async () => {
+    await startPayment();
+    status = { ...status, status: "paid", paid: true, txid: "aaa111", paid_via: "onchain", amount_received_sats: 13000,
+      references: [{ txid: "aaa111", amount_sats: 2000 }, { txid: "bbb222", amount_sats: 11000 }] };
+    await poll();
+    expect(await screen.findByText("You're booked.")).toBeInTheDocument();
+    expect(screen.getByText("References (2)")).toBeInTheDocument();
+    expect(screen.getByText("aaa111 · 2,000 sats")).toBeInTheDocument();
+    expect(screen.getByText("bbb222 · 11,000 sats")).toBeInTheDocument();
+    expect(screen.getByText("The XBT transaction IDs.")).toBeInTheDocument();
   });
 
   it("shows a settled Lightning payment with its payment hash, not a transaction", async () => {
@@ -268,9 +313,9 @@ describe("XBTPay payment through the modal", () => {
     expect(screen.queryByRole("button", { name: "Lightning" })).not.toBeInTheDocument();
   });
 
-  it("titles a confirming XBTPay payment Payment sent", async () => {
+  it("titles a seen XBTPay payment Payment seen", async () => {
     renderModal({ embedded: false });
-    fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+    fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await clickContinue();
     fireEvent.click(await screen.findByRole("checkbox"));
@@ -278,11 +323,9 @@ describe("XBTPay payment through the modal", () => {
     await screen.findByText("You pay");
     status = { ...status, status: "confirming", txid: "abc123", paid_via: "onchain", amount_received_sats: 50000 };
     await poll();
-    // The dialog header and the view's own label; "You're booked." is the view's heading only.
-    expect(await screen.findAllByText("Payment sent")).toHaveLength(2);
-    expect(screen.queryByText("You're booked")).not.toBeInTheDocument();
-    expect(screen.getByText("You're booked.")).toBeInTheDocument();
-    expect(screen.queryByText("Payment detected")).not.toBeInTheDocument();
+    // The dialog header and the view's own label.
+    expect(await screen.findAllByText("Payment seen")).toHaveLength(2);
+    expect(screen.queryByText("You're booked.")).not.toBeInTheDocument();
   });
 
   it("treats an XBTPay answer with no address as an error, not a Lightning screen", async () => {
@@ -294,7 +337,7 @@ describe("XBTPay payment through the modal", () => {
       return json({});
     });
     renderModal({ embedded: false });
-    fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+    fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await clickContinue();
     fireEvent.click(await screen.findByRole("checkbox"));
@@ -319,7 +362,7 @@ describe("XBTPay payment through the modal", () => {
     expect(screen.queryByText("You're booked.")).not.toBeInTheDocument();
   });
 
-  it("on a phone, shows a confirming payment as booked and hands it on as confirming", async () => {
+  it("on a phone, shows a seen payment as held, and Done hands nothing on as booked", async () => {
     const onPaymentSuccess = jest.fn().mockResolvedValue(undefined);
     renderModal({ phoneChoice: true, onPaymentSuccess });
     fireEvent.click(await screen.findByRole("radio", { name: /Pay for this consult/ }));
@@ -330,12 +373,13 @@ describe("XBTPay payment through the modal", () => {
     await screen.findByText("You pay");
     status = { ...status, status: "confirming", txid: "abc123", paid_via: "onchain", amount_received_sats: 50000 };
     await poll();
-    expect(await screen.findByText("You're booked.")).toBeInTheDocument();
-    expect(screen.getByText("Payment confirming.")).toBeInTheDocument();
-    expect(onPaymentSuccess).not.toHaveBeenCalled();
+    expect(await screen.findByText("Your time is held.")).toBeInTheDocument();
+    expect(screen.getByText(/Waiting for 1 confirmation\./)).toBeInTheDocument();
+    expect(screen.getByText(/you'll be booked and notified when it confirms/)).toBeInTheDocument();
+    expect(screen.queryByText("You're booked.")).not.toBeInTheDocument();
+    expect(mockApiPost).not.toHaveBeenCalledWith("/db_api/add_booked_slot", expect.anything());
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(onPaymentSuccess).toHaveBeenCalledTimes(1));
-    expect(onPaymentSuccess).toHaveBeenCalledWith({ amountSats: 50000, paidVia: "onchain", confirming: true });
+    expect(onPaymentSuccess).not.toHaveBeenCalled();
   });
 
   const SHORT = {
@@ -360,7 +404,7 @@ describe("XBTPay payment through the modal", () => {
     status = { ...status, ...SHORT };
     await poll();
     await screen.findByText("Still to pay");
-    status = { ...status, status: "confirming", txid: "abc123", amount_received_sats: 50000, bip21: null, qr_svg: null };
+    status = { ...status, status: "paid", paid: true, txid: "abc123", amount_received_sats: 50000, bip21: null, qr_svg: null };
     await poll();
     expect(await screen.findByText("You're booked.")).toBeInTheDocument();
     expect(screen.getByText("50,000 sats")).toBeInTheDocument();
@@ -384,13 +428,14 @@ describe("XBTPay payment through the modal", () => {
 });
 
 describe("PaymentPaidView for a static-address payment", () => {
-  it("keeps calling the reference a Bitcoin transaction, since only XBTPay sends paidVia", () => {
+  // Sweep F19: every on-chain route takes XBT, the static one included, which sends no paidVia.
+  it("calls the reference an XBT transaction when no route is named", () => {
     render(
       <ThemeProvider theme={lightTheme}>
         <PaymentPaidView when="" amountSats={50000} paidVia={null} reference="abc123" onDone={() => {}} />
       </ThemeProvider>,
     );
-    expect(screen.getByText("The Bitcoin transaction ID.")).toBeInTheDocument();
-    expect(screen.queryByText("The XBT transaction ID.")).not.toBeInTheDocument();
+    expect(screen.getByText("The XBT transaction ID.")).toBeInTheDocument();
+    expect(screen.queryByText("The Bitcoin transaction ID.")).not.toBeInTheDocument();
   });
 });

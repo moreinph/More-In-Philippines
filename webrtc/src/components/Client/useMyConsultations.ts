@@ -28,6 +28,8 @@ interface ClientBooking {
   status: string;
   reason: string | null;
   attorney_confirmed: boolean;
+  /** Migration 151: the hold ran out unpaid. Absent from an older server. */
+  lapsed?: boolean;
   pending_reschedule: { id: number; requested_start_time: string; requested_end_time: string } | null;
   pending_refund: {
     id: number;
@@ -106,6 +108,7 @@ function toConsultation(b: ClientBooking, now: Date): Consultation {
     // blank beats fabricated.
     matter: b.reason?.trim() || undefined,
     room: String(b.lawyer_id),
+    lapsed: b.lapsed === true,
     pendingReschedule: b.pending_reschedule
       ? {
           id: b.pending_reschedule.id,

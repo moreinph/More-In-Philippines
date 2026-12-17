@@ -50,7 +50,7 @@ async function startStaticPayment() {
     return json({});
   });
   renderModal();
-  fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+  fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await clickContinue();
   fireEvent.click(await screen.findByRole("checkbox"));
@@ -70,7 +70,11 @@ describe("Own-wallet payment screen", () => {
     expect(screen.getByTestId("static-qr")).toBeInTheDocument();
     expect(screen.getByText("Send exactly")).toBeInTheDocument();
     expect(screen.getByText("49,993 sats")).toBeInTheDocument();
-    expect(screen.getByLabelText("Lawyer's Bitcoin address")).toHaveValue("xbt1qstaticaddress");
+    expect(screen.getByLabelText("Lawyer's XBT address")).toHaveValue("xbt1qstaticaddress");
+    // Sweep F3: the static route is XBT, so it warns like the XBTPay screen.
+    expect(screen.getByText("Scan with an XBT wallet")).toBeInTheDocument();
+    expect(screen.getByText("A regular Bitcoin wallet will send the wrong coin.")).toBeInTheDocument();
+    expect(screen.queryByText(/any Bitcoin wallet/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Lightning" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "On-chain" })).not.toBeInTheDocument();
   });
@@ -146,7 +150,7 @@ describe("Own-wallet payment once the payment is seen", () => {
       fireEvent.click(await screen.findByRole("radio", { name: /Pay for this consult/ }));
       await clickContinue();
     } else {
-      fireEvent.click(await screen.findByText(/Payment Mode in Bitcoin/i));
+      fireEvent.click(await screen.findByText(/Pay in Bitcoin \(XBT\)/i));
       fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     }
     await clickContinue();
@@ -170,7 +174,8 @@ describe("Own-wallet payment once the payment is seen", () => {
     expect(screen.getByText("49,993 sats")).toBeInTheDocument();
     expect(screen.getByText("On-chain, confirming")).toBeInTheDocument();
     expect(screen.getByText("abc123")).toBeInTheDocument();
-    expect(screen.getByText("The Bitcoin transaction ID.")).toBeInTheDocument();
+    // Sweep F19: the static route takes XBT only.
+    expect(screen.getByText("The XBT transaction ID.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
     expect(screen.queryByText("Payment detected")).not.toBeInTheDocument();
     expect(screen.queryByText("Your booking is confirmed.")).not.toBeInTheDocument();

@@ -143,9 +143,20 @@ describe('RefundPanel', () => {
     expect(again.container).toBeEmptyDOMElement();
   });
 
-  it('warns that the destination is passed on as typed', () => {
+  it('warns that only typos are checked, and the destination is passed on as typed', () => {
     renderPanel();
-    expect(screen.getByText(/Check it carefully\. MoreInLaw passes this to your lawyer exactly as typed/)).toBeInTheDocument();
+    expect(screen.getByText(/Check it carefully\. MoreInLaw only catches typos/)).toBeInTheDocument();
+    expect(screen.queryByText(/does not check it/)).not.toBeInTheDocument();
+  });
+
+  it('shows the typo the server found in a pasted invoice (sweep F14)', async () => {
+    mockedPost.mockRejectedValueOnce({ response: { status: 400, data: {
+      error: 'That address or invoice has a typo in it. Copy it again from your wallet.', code: 'DESTINATION_TYPO' } } });
+    renderPanel();
+    await userEvent.type(screen.getByLabelText('Refund address'), 'bcrt1qbroken');
+    await userEvent.click(screen.getByRole('button', { name: 'Send to Atty. Reyes' }));
+
+    expect(await screen.findByText('That address or invoice has a typo in it. Copy it again from your wallet.')).toBeInTheDocument();
   });
 
   it.each(['onchain', 'lightning'])('says a %s refund is not watched, with no network steps', (rail) => {

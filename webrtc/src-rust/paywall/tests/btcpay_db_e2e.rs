@@ -16,32 +16,12 @@ async fn init_test_db() -> Pool<Postgres> {
         .await
         .expect("failed to connect to database");
 
-    // TEMP table mirrors the real schema but is session-scoped and never
-    // touches production data. Dropped automatically on disconnect.
-    // Indexes are omitted — they aren't needed for correctness in tests.
+    // A session-scoped copy of the real table, so the test never touches its rows and can't
+    // fall behind the schema: a hand-written column list went stale with every migration.
     sqlx::query(
         r#"
-        CREATE TEMP TABLE IF NOT EXISTS btcpay_onchain_payments (
-            id SERIAL PRIMARY KEY,
-            lawyer_id INTEGER NOT NULL,
-            client_id BIGINT,
-            btcpay_invoice_id TEXT NOT NULL UNIQUE,
-            address TEXT NOT NULL UNIQUE,
-            txid TEXT,
-            amount_received_sats BIGINT,
-            platform_fee_sats BIGINT,
-            lawyer_amount_sats BIGINT,
-            paid BOOLEAN DEFAULT FALSE,
-            forwarded BOOLEAN DEFAULT FALSE,
-            forward_txid TEXT,
-            forward_error TEXT,
-            forward_attempts INTEGER DEFAULT 0,
-            last_forward_attempt TIMESTAMP,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            paid_at TIMESTAMP,
-            forwarded_at TIMESTAMP,
-            expires_at TIMESTAMP NOT NULL
-        )
+        CREATE TEMP TABLE IF NOT EXISTS btcpay_onchain_payments
+            (LIKE public.btcpay_onchain_payments INCLUDING DEFAULTS)
         "#,
     )
     .execute(&pool)
@@ -77,6 +57,7 @@ async fn btcpay_onchain_create_and_fetch_roundtrip() {
         btcpay_invoice_id.clone(),
         address.clone(),
         expires_at,
+        None,
     )
     .await
     .expect("create_btcpay_onchain_payment failed");
@@ -115,6 +96,7 @@ async fn btcpay_onchain_update_is_read_back() {
         btcpay_invoice_id.clone(),
         address.clone(),
         expires_at,
+        None,
     )
     .await
     .expect("create_btcpay_onchain_payment failed");

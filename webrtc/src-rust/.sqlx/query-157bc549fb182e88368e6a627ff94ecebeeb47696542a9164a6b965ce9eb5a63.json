@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE public.lawyer_time_slots\n                    SET status = 'cancelled', updated_at = now(), lapsed_at = now()\n                  WHERE status = 'pending' AND reserved_until < now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "157bc549fb182e88368e6a627ff94ecebeeb47696542a9164a6b965ce9eb5a63"
+}
