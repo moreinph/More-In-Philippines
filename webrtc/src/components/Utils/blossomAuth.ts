@@ -1,4 +1,5 @@
 import { sha256 } from "@noble/hashes/sha256";
+import { ensureServerClock, serverNowS } from "./serverClock";
 
 /** An unsigned kind-24242 Blossom authorization event (BUD-01/02/11), before signing. */
 export interface BlossomAuthEventDraft {
@@ -47,7 +48,11 @@ export async function buildBlossomAuth(
   signFn: BlossomSigner,
   extraTags: string[][] = [],
 ): Promise<string> {
-  const created_at = Math.floor(Date.now() / 1000);
+  // Read once first so any mid-session wall-clock jump invalidates the cached offset before
+  // awaiting ensureServerClock(); blossom_auth.rs rejects created_at > now + 60s or expired tokens.
+  serverNowS();
+  await ensureServerClock();
+  const created_at = serverNowS();
   const expiration = created_at + AUTH_TTL_SECONDS;
   // `.host` (not `.hostname`) so a non-default dev port (e.g. our own backend on :6969) is part
   // of the match — the server-side check must compare against the same thing.
