@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import api from '../../components/Utils/apiClient';
 import ProtectedRoute from '../../components/Routes/ProtectedRoute';
 import GuestOnlyRoute from '../../components/Routes/GuestOnlyRoute';
+import { useTokenState } from '../../components/States/AuthStates';
 
 // Mock the shared API client so route guard tests can control auth verification outcomes.
 jest.mock('../../components/Utils/apiClient', () => ({
@@ -26,6 +27,8 @@ describe('Auth route guards', () => {
   beforeEach(() => {
     // Reset shared mock state so each test starts with a fresh auth check.
     mockedApi.get.mockReset();
+    sessionStorage.clear();
+    useTokenState.setState({ accessToken: null, npub: null, authContext: null });
   });
 
   it('renders protected content when bearer verification succeeds', async () => {
@@ -197,6 +200,73 @@ describe('Auth route guards', () => {
       mountLogin('/login?redirect=%2Fadmin%2Fdashboard&role=lawyer');
 
       await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/profile'));
+    });
+  });
+
+  describe('restoring authContext on fresh tabs', () => {
+    it('sets authContext to lawyer when ProtectedRoute silently restores a lawyer session', async () => {
+      mockedApi.get.mockResolvedValue({ data: { role: 'lawyer', approval_status: 'approved' } });
+      render(
+        <MemoryRouter initialEntries={['/admin/dashboard']}>
+          <Routes>
+            <Route
+              path="/admin/dashboard"
+              element={
+                <ProtectedRoute fallbackPath="/login" allowedRoles={['lawyer']} requireApproved>
+                  <div>Lawyer dashboard</div>
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText('Lawyer dashboard')).toBeInTheDocument();
+      expect(sessionStorage.getItem('auth.activeContext')).toBe('lawyer');
+      expect(useTokenState.getState().authContext).toBe('lawyer');
+    });
+
+    it('sets authContext to client when ProtectedRoute silently restores a client session', async () => {
+      mockedApi.get.mockResolvedValue({ data: { role: 'client' } });
+      render(
+        <MemoryRouter initialEntries={['/home']}>
+          <Routes>
+            <Route
+              path="/home"
+              element={
+                <ProtectedRoute fallbackPath="/login" allowedRoles={['client']}>
+                  <div>Client home</div>
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText('Client home')).toBeInTheDocument();
+      expect(sessionStorage.getItem('auth.activeContext')).toBe('client');
+      expect(useTokenState.getState().authContext).toBe('client');
+    });
+
+    it('does not set authContext when ProtectedRoute refuses a mismatched role', async () => {
+      mockedApi.get.mockResolvedValue({ data: { role: 'client' } });
+      render(
+        <MemoryRouter initialEntries={['/admin/dashboard']}>
+          <Routes>
+            <Route
+              path="/admin/dashboard"
+              element={
+                <ProtectedRoute fallbackPath="/login" allowedRoles={['lawyer']}>
+                  <div>Lawyer dashboard</div>
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      expect(await screen.findByText('Error 403')).toBeInTheDocument();
+      expect(sessionStorage.getItem('auth.activeContext')).toBeNull();
     });
   });
 });

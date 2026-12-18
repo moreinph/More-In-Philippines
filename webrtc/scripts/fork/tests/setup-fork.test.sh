@@ -47,6 +47,9 @@ if [[ "$1" == compose && "${2:-}" == version ]]; then
   exit 0
 fi
 if [[ "$1" == login ]]; then
+  if [[ " $* " == *" --password-stdin "* ]]; then
+    cat >"$T/login-stdin"
+  fi
   [[ -z "${FAKE_LOGIN_FAIL:-}" ]] || exit 1
   exit 0
 fi
@@ -170,6 +173,19 @@ test_no_arg_github_fork_suggests_lowercased_ghcr_address() {
   run_with_input $'\n\nfirmc\n' || { fail "$(cat "$T/out")"; return 1; }
   called '^publish AR_HOST=ghcr\.io/firmc-legal/moreinlaw ' ||
     { fail "did not lowercase GitHub owner for ghcr.io: $(calls)"; return 1; }
+}
+
+test_ghcr_login_prompts_for_token_and_uses_password_stdin() {
+  printf '{"auths":{}}\n' >"$DOCKER_CONFIG/config.json"
+  # Username, token, Enter for Save, "firmc" for Publish.
+  run_with_input $'firmc-user\nghp_secretwrite123\n\nfirmc\n' "ghcr.io/firmc/moreinlaw" ||
+    { fail "$(cat "$T/out")"; return 1; }
+  out_has 'does not accept your account password' || { fail "missing password warning: $(cat "$T/out")"; return 1; }
+  out_has 'write:packages' || { fail "missing scope guidance: $(cat "$T/out")"; return 1; }
+  out_has 'hidden as you type' || { fail "missing hidden-input note: $(cat "$T/out")"; return 1; }
+  called '^docker login ghcr\.io -u firmc-user --password-stdin$' || { fail "wrong docker login call: $(calls)"; return 1; }
+  grep -qx 'ghp_secretwrite123' "$T/login-stdin" || { fail "token not piped to stdin"; return 1; }
+  ! called 'ghp_secretwrite123' || { fail "token leaked into argv: $(calls)"; return 1; }
 }
 
 test_rejects_uppercase_and_invalid_registry_addresses() {

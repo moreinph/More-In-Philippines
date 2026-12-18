@@ -16,6 +16,6 @@ describe("paymentEyebrow", () => {
 
   it("is unchanged for the other steps", () => {
     expect(paymentEyebrow("terms", "bolt12")).toBe("Pay in Bitcoin · Review terms");
-    expect(paymentEyebrow("error", null)).toBe("Something went wrong");
+    expect(paymentEyebrow("error", null)).toBe("Pay in Bitcoin");
   });
 });

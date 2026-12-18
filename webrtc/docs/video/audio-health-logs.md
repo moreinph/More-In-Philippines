@@ -137,7 +137,7 @@ link changes (after it has held for about 6 s), every 5 minutes, and when the pe
 line per other person:
 
 ```
-[conn] t=0m12s room=22 side=client role=client peer=7728950e browser=chrome/131 signaling=open turn=yes trigger=change | other=9c1e77ab state=connected ice=connected path=direct verdict=connected-stun pair=srflx/srflx/udp cand=h1s1p0r1m1/h1s1p0r1m0 audio=send+recv video=send+recv vcodec=vp8 vdec=ok vfps=24 vfreeze=0 qlim=none vplay=ok dials=1 drops=0 offer=ours
+[conn] t=0m12s room=22 side=client role=client peer=7728950e browser=chrome/131 device=desktop signaling=open turn=yes trigger=change | other=9c1e77ab state=connected ice=connected path=direct verdict=connected-stun pair=srflx/srflx/udp cand=h1s1p0r1m1/h1s1p0r1m0 audio=send+recv video=send+recv vcodec=vp8 vdec=ok vfps=24 vfreeze=0 qlim=none vplay=ok dials=1 drops=0 offer=ours
 ```
 
 The browser reports what it can see. The server adds what only it knows: everyone else in the
@@ -149,6 +149,7 @@ Code: `src/components/Video/connectionReporter.ts`, `src/components/Utils/mediaF
 | Field | Means |
 |---|---|
 | `browser` | Browser name and major version. `chrome-ios`, `firefox-ios` and `edge-ios` are those apps on an iPhone. `facebook`, `instagram`, `line` and `google-app` are in-app browsers, and `ios-webview` is some other iPhone app. |
+| `device` | `phone`, `tablet` or `desktop`, from the browser's own description; an iPad that calls itself a Mac counts as a tablet. `-` from a browser on a build before this field. |
 | `signaling` | This person's connection to our PeerJS signaling server: `open`, `connecting` or `down`. Not `open` means they cannot be introduced to anyone. |
 | `state` | `connected` means the link works. `new`, `connecting`, `disconnected`, `failed` and `closed` are the browser's link states. For the other values, see the next table. |
 | `ice` | The network half of the link, for comparing with `state` |
@@ -204,6 +205,55 @@ The `[conn]` lines go through the same script as `[audio-health]`, and every mod
 Locally (`npm run dev`), pipe the backend's output through
 `webrtc/scripts/audio-health-logs.sh format --room <id>` instead.
 
+## Chat lines (`[chat]`)
+
+Whether each person can message each other person in the call's encrypted chat, and where the
+line stalls. Room chat goes through public Nostr relays, not our servers, so video can work while
+chat stays on "Waiting for … to connect". Written on the same schedule as `[conn]`, plus once when
+a line has gone a minute without opening. One line per other person, or `other=-` before the chat
+has any lines:
+
+```
+[chat] t=12m04s room=22 side=lawyer role=lawyer peer=57aa1111 clock=-243s signer=ok relays=ok trigger=change | other=c9bb2222 stage=awaiting-invite verdict=awaiting-invite for=247s err=mls-handshake-timeout kp=3 welcome=0 stale=no stale_invites=2 ghosts=0
+```
+
+The browser reports its lines. The server adds `clock`: how far that browser's clock is from the
+server's. A device clock more than 3 minutes off makes the other side throw away its chat
+invites as stale (`STALE_ROOM_WELCOME_MAX_AGE_S` in `mlsChatSocket.ts`), and the person whose
+clock is wrong sees nothing unusual. Two browsers on one machine share a clock, which is why
+this never reproduces there.
+
+Since chat started running on the server's time (`serverClock.ts`), a wrong `clock` alone no
+longer stops chat: the line should still reach `open`. `clock` keeps reporting the device's real
+clock so the skew stays visible. A wrong `clock` together with a stuck line now points at the
+browser failing to reach the server's `/time`.
+
+Code: `src/components/Video/chatReporter.ts`, `src/components/Utils/chatDiagnostics.ts`
+(browser); `src-rust/src/components/websockets/chat_report.rs` (format, tests).
+
+| Field | Means |
+|---|---|
+| `clock` | This browser's clock minus the server's, in seconds. Negative is slow. `-` when the report carried no time. |
+| `signer` | Whether the browser can sign its chat key: `ok`, `refused` (the extension prompt was refused or is waiting), `missing` (nothing to sign with), `-` not known yet |
+| `relays` | `ok`, or `degraded` when the chat's relay check failed. `-` not known yet. |
+| `stage` | How far the line got: `engine`, `relays`, `publishing-key-package`, `awaiting-invite`, `fetching-peer-key-package`, `creating-group`, `sending-welcome`, `confirming`, `open`, `failed` |
+| `verdict` | The same diagnosis as the chat's own diagnostics panel (`connected`, `awaiting-invite`, `waiting-for-peer`, `timed-out`, `relays-unreachable`, …) |
+| `for` | Seconds in the current stage when the report was sent |
+| `err` | The line's last error code, lower case (`mls-handshake-timeout`), `other` for anything that is not a code, `-` for none |
+| `kp`, `welcome` | Attempts to fetch the other person's key, and to send them an invite |
+| `stale` | `yes` when the other person's key was found but too old to use |
+| `stale_invites` | Invites from the other person thrown away because they looked 3 to 30 minutes old. On a line stuck waiting for an invite, this is the clock problem caught in the act. Older invites, left on the relays by earlier calls, are not counted. |
+| `ghosts` | Groups this line joined and then left because the other person never answered in them |
+
+The level is `WARN` when `clock` is a minute or more off, `signer` is not `ok`, a line has been
+short of `open` for a minute, `verdict` is `failed`, `timed-out`, `relays-unreachable` or
+`peer-key-package-stale`, or `stale_invites` is above 0.
+
+Reading a stuck pair: put both people's lines for each other side by side. A slow or fast
+`clock` on one side, or `stale_invites` on the other, is the clock. `relays=degraded` or
+`verdict=relays-unreachable` is a network that blocks the relays. `signer` other than `ok` is the
+signing prompt. The call monitor names the cause the same way.
+
 ### Watching a call live
 
 To see these lines as a picture instead (who is in the call, how each pair connected, which pair
@@ -258,6 +308,8 @@ Read the viewer's line for the person they can't see:
 - each person's verdict for a call: `jsonPayload.message:"[audio-health] SUMMARY" AND jsonPayload.message:"room=22"`
 - every call where speech was cut: `jsonPayload.message:"mic=cut"`
 - every connection line in one call: `jsonPayload.message:"[conn]" AND jsonPayload.message:"room=22"`
+- every chat line in one call: `jsonPayload.message:"[chat]" AND jsonPayload.message:"room=22"`
+- chat invites dropped as stale (a device clock is off): `jsonPayload.message:"[chat]" AND NOT jsonPayload.message:"stale_invites=0"`
 - pairs that were never introduced: `jsonPayload.message:"state=unseen"`
 - video arriving that could not be played: `jsonPayload.message:"vdec=stuck"`
 - lining up the time warning: `jsonPayload.message:"room" AND (jsonPayload.message:"[audio-health]" OR jsonPayload.message:"time limit")`

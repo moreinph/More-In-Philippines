@@ -1,7 +1,7 @@
 // The consultation room page: the call, the shared document, and the chat and documents panel. On a
 // phone the call fills the screen and a presented document covers it until hidden. This runs when the
-// user opens a room link. They would report "the room won't open", "the document doesn't show" or
-// "chat covers everything".
+// user opens a room link. They would report "the room won't open", "the document doesn't show",
+// "chat covers everything" or "it says this consultation is private".
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
@@ -54,8 +54,9 @@ import { consumeSnapshot } from "./Utils/SessionRecovery";
 import { showAlert } from "./Utils/AlertContext";
 import { fetchMetadata, convertToHex } from "./Utils/NostrUtilsGlobal";
 import api from "./Utils/apiClient";
-import { getNamespacedAccountInfo } from "./Utils/AuthContext";
+import { getNamespacedAccountInfo, normalizeWireRole } from "./Utils/AuthContext";
 import { readStoredUserName, writeStoredUserName, clearStoredUserName, placeholderNameFor } from "./Utils/SessionUserName";
+import { lobbyCopy, type PaidLobbyState } from "./Video/lobbyCopy";
 // Owns the room shell's layout stylesheet. Chat.tsx used to import this, but it no
 // longer uses any of these classes after its MUI restyle — the live consumers are
 // this file (.session-shell), RoomPanel (.chat-sidebar) and VideoConference
@@ -250,7 +251,14 @@ function SessionPage() {
   const [voiceEnhancement, setVoiceEnhancement] = useState(true);
   const [showDeviceSettings, setShowDeviceSettings] = useState(false);
   const [clientLobbyState, setClientLobbyState] = useState<
-    "joining" | "waiting" | "admitted" | "denied" | "full" | "unreachable" | "unauthorized"
+    | "joining"
+    | "waiting"
+    | "admitted"
+    | "denied"
+    | "full"
+    | "unreachable"
+    | "unauthorized"
+    | PaidLobbyState
   >("joining");
   const [roomUserCount, setRoomUserCount] = useState(0);
   /** Namespaces every Yjs document in this room to the current session. `null` until
@@ -295,6 +303,8 @@ function SessionPage() {
     // running) behind an overlay the user can only leave.
     (role === "admin" ||
       (clientLobbyState !== "waiting" &&
+        clientLobbyState !== "waiting-previous" &&
+        clientLobbyState !== "private" &&
         clientLobbyState !== "denied" &&
         clientLobbyState !== "full" &&
         clientLobbyState !== "unauthorized"));
@@ -417,13 +427,33 @@ function SessionPage() {
   // reload wipes the in-memory access token, nothing ever 401s to trigger the
   // silent refresh that re-derives `npub` (AuthStates.tsx) — leaving the chat
   // encryption badge stuck on "Unavailable" for the rest of the session.
+  // Track whether this page is still mounted as admin across mid-flight npub updates:
+  // the 401 refresh inside verify_bearer sets npub before the promise resolves, so a
+  // cleanup tied to [npub] would cancel the .then() before setAuthContext("lawyer") runs.
+  const isAdminRouteRef = useRef(role === "admin");
   useEffect(() => {
-    if (role !== "admin" || npub || hasVerifiedAdminAuth.current) return;
+    isAdminRouteRef.current = role === "admin";
+    return () => {
+      isAdminRouteRef.current = false;
+    };
+  }, [role]);
+
+  useEffect(() => {
+    if (role !== "admin" || (npub && authContext) || hasVerifiedAdminAuth.current) return;
     hasVerifiedAdminAuth.current = true;
-    api.get("/api/verify_bearer", { headers: { "X-Auth-Context": "lawyer" } }).catch(() => {
-      // Non-fatal: video/chat continue without npub; the badge just stays "Unavailable".
-    });
-  }, [role, npub]);
+    api
+      .get("/api/verify_bearer", { headers: { "X-Auth-Context": "lawyer" } })
+      .then((resp) => {
+        if (!isAdminRouteRef.current) return;
+        const verifiedRole = resp?.data?.role ? normalizeWireRole(resp.data.role) : null;
+        if (verifiedRole === "lawyer" && !useTokenState.getState().authContext) {
+          setAuthContext("lawyer");
+        }
+      })
+      .catch(() => {
+        // Non-fatal: video/chat continue without npub; the badge just stays "Unavailable".
+      });
+  }, [role, npub, authContext, setAuthContext]);
 
   /**
    * Fetch the session epoch before anything opens a Yjs document.
@@ -1158,6 +1188,35 @@ function SessionPage() {
                 </Typography>
               </Box>
               <Chip label={`Room ${room}`} size="small" sx={{ color: "text.secondary", borderColor: "text.disabled" }} variant="outlined" />
+            </>
+          ) : clientLobbyState === "waiting-previous" ? (
+            <>
+              <LinearProgress sx={{ width: "50%", borderRadius: 1, mb: 1 }} />
+              <Box sx={{ textAlign: "center" }}>
+                <Typography variant="h5" sx={{ color: "text.primary", fontWeight: 700, mb: 1 }}>
+                  {lobbyCopy("waiting-previous").title}
+                </Typography>
+                <Typography variant="body1" sx={{ color: "text.secondary" }}>
+                  {lobbyCopy("waiting-previous").body}
+                </Typography>
+              </Box>
+              <Chip label={`Room ${room}`} size="small" sx={{ color: "text.secondary", borderColor: "text.disabled" }} variant="outlined" />
+            </>
+          ) : clientLobbyState === "private" ? (
+            <>
+              <Typography variant="h5" sx={{ color: "warning.main", fontWeight: 700, textAlign: "center" }}>
+                {lobbyCopy("private").title}
+              </Typography>
+              <Typography variant="body1" sx={{ color: "text.secondary", textAlign: "center" }}>
+                {lobbyCopy("private").body}
+              </Typography>
+              <Button
+                variant="outlined"
+                size="large"
+                onClick={() => navigate("/home", { replace: true })}
+              >
+                Leave
+              </Button>
             </>
           ) : clientLobbyState === "full" ? (
             <>

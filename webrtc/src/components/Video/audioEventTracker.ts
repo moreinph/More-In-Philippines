@@ -78,7 +78,8 @@ export function createAudioEventTracker(
     record(e: AudioEventKind, d?: AudioEventData, peer?: string) {
       try {
         const t = Math.max(0, now() - startedAt);
-        const p = peer ? peer.slice(0, 8) : undefined;
+        // Trailing 8 chars match the server's short_id; real ids share a <room>-<epoch> prefix.
+        const p = peer ? peer.slice(-8) : undefined;
         const data = sanitize(d) ?? {};
 
         const startKind = ENDS[e];

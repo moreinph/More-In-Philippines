@@ -145,7 +145,7 @@ export default function RefundPayPanel({
         </Typography>
       )}
       <Box>
-        <Typography variant="overline" color="text.secondary" sx={{ display: 'block', lineHeight: 1.6 }}>Refund owed</Typography>
+        <Typography variant="overline" color="text.secondary" sx={{ display: 'block', lineHeight: 1.6 }}>{settled ? 'Refund sent' : 'Refund owed'}</Typography>
         <Typography variant="h4" component="p" sx={{ fontWeight: 600, lineHeight: 1 }}>
           {refund.amount_sats.toLocaleString('en-US')} sats
         </Typography>

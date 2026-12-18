@@ -29,7 +29,7 @@ const EMBED_PAGE_SIZE = 5;
 import { paywallFetch } from '../Utils/paywallClient';
 import JoinSessionPreview from '../Video/JoinSessionPreview';
 import { usePageTitle } from '../Chat/unreadTitle';
-import { historyServiceLabel, type PaymentRail } from './historyServiceLabel';
+import { historyServiceLabel, historyStatusLabel, type PaymentRail } from './historyServiceLabel';
 
 /** "0h" / "45m" / "1h 45m" — split out so the summary line and tests agree on the wording,
  *  and so a bare "h" after an old-style zero (Cormorant Garamond's "0" reads as "o") is never
@@ -352,10 +352,10 @@ export default function ConsultationsPage() {
                   </Box>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexShrink: 0 }}>
                     <Chip
-                      label={p.status}
+                      label={historyStatusLabel(p.status).label}
                       size="small"
-                      color="success"
-                      sx={{ flexShrink: 0, textTransform: 'capitalize' }}
+                      color={historyStatusLabel(p.status).color}
+                      sx={{ flexShrink: 0 }}
                     />
                     <Typography variant="body2" sx={{ fontWeight: 600, minWidth: 80, textAlign: 'right' }}>
                       {(p.amountSats || 0).toLocaleString()} sats

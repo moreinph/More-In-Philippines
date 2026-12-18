@@ -71,10 +71,6 @@ async fn main() -> std::io::Result<()> {
         .await
         .expect("Failed to create btcpay_onchain_payments table");
 
-    if !config.platform_wallet.is_empty() {
-        db.record_platform_wallet(&config.platform_wallet).await;
-    }
-
     // Lightning invoice cleanup loop
     let db_clone = db.pool.clone();
     tokio::spawn(async move {
@@ -85,11 +81,6 @@ async fn main() -> std::io::Result<()> {
             tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
         }
     });
-
-    // The custodial forwarders (platform receives, then pays the lawyer) no longer start:
-    // XBTPay only receives, straight into each lawyer's own store, so there is nothing to
-    // forward. Their tables stay until a later deploy, so a rollback still runs.
-    tracing::info!("payment forwarders retired: lawyers are paid directly by their own stores");
 
     // Static-address on-chain watcher. Reads the private Electrum server and only touches rows
     // with watch_status set, so it runs independently of BTCPay and does nothing until the new
@@ -120,6 +111,21 @@ async fn main() -> std::io::Result<()> {
                 eprintln!("[bridge watcher] task started");
                 services::bridge_watcher::bridge_watcher(db_clone.clone(), poll).await;
                 eprintln!("[bridge watcher] task exited unexpectedly — restarting in 5s");
+                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+            }
+        });
+    }
+    // XBTPay payments, watched from the server (sweep F10): books a paid payment whose tab
+    // closed, and records money that can't book with a refund for the client. With no open
+    // XBTPay payment a pass is one empty query.
+    {
+        let (db_clone, config_clone) = (db.clone(), config.clone());
+        tokio::spawn(async move {
+            loop {
+                eprintln!("[xbtpay watcher] task started");
+                services::xbtpay_watcher::xbtpay_watcher(db_clone.clone(), config_clone.clone())
+                    .await;
+                eprintln!("[xbtpay watcher] task exited unexpectedly — restarting in 5s");
                 tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
             }
         });
@@ -192,6 +198,7 @@ fn configure_routes(cfg: &mut web::ServiceConfig) {
         .service(btcpay_onchain::check_onchain_payment)
         .service(btcpay_onchain::get_user_onchain_payments)
         .service(btcpay_onchain::get_client_payments)
+        .service(btcpay_onchain::get_lawyer_payments)
         .service(btcpay_onchain::probe_btcpay)
         .service(btcpay_onchain::get_onchain_options)
         .service(bolt12::probe_bolt12_offer)

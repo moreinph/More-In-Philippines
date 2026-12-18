@@ -35,11 +35,15 @@ export const NOTIFICATION_TYPES = [
   'referral_declined',
   'payment_received',
   'room_knock',
+  'room_paid_client',
   'probono_requested',
   'release_available',
   'calendar_event_removed',
   'calendar_write_paused',
   'calendar_conflict',
+  // Sweep F10, written by the paywall's payment watchers.
+  'payment_stray',
+  'payment_unmatched',
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
@@ -62,8 +66,10 @@ export interface NotificationBodyPayload {
   amount_sats?: number;
   /** onchain_success only. */
   txid?: string;
-  /** room_knock: the waiting client's display name. */
+  /** room_knock / room_paid_client: the client's display name. */
   client_name?: string;
+  /** room_paid_client: still waiting for the lawyer's earlier call to end. */
+  waiting?: boolean;
   /** booking_reminder(_soon) / booking_rescheduled: the booking's (new) start. */
   start_time?: string;
   /** lost_key_reported: the lawyer's name (verified name, else display name, else npub), role and report time. */

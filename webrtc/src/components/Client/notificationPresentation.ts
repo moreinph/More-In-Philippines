@@ -34,6 +34,7 @@ export const NOTIFICATION_TONE: Record<NotificationType, NotificationTone> = {
   refund_marked_paid: 'info',
   refund_seen: 'info',
   room_knock: 'warning',
+  room_paid_client: 'warning',
   lost_key_reported: 'warning',
   reschedule_requested: 'info',
   reschedule_accepted: 'info',
@@ -45,6 +46,8 @@ export const NOTIFICATION_TONE: Record<NotificationType, NotificationTone> = {
   calendar_event_removed: 'warning',
   calendar_write_paused: 'warning',
   calendar_conflict: 'warning',
+  payment_stray: 'warning',
+  payment_unmatched: 'warning',
 };
 
 export type DayGroup = 'Upcoming' | 'Today' | 'Yesterday' | 'Earlier';
@@ -134,6 +137,7 @@ export function clientNotificationAction(n: NotificationItem): string | null {
     case 'refund_seen':
     case 'refund_confirmed':
     case 'refund_pending':
+    case 'payment_stray':
       return 'View consultation';
     default:
       return null;

@@ -401,16 +401,18 @@ export default function WalletSettings({
             <Divider sx={{ my: 1 }} />
             <Typography variant="caption"
               sx={{ fontWeight: 800, fontSize: 20, letterSpacing: 0.5, color: "text.primary", display: "block" }}>
-              On-chain Bitcoin address
+              On-chain XBT address
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>
-              Where clients send on-chain payments straight to you, from any Bitcoin wallet, on servers
+              Where clients send on-chain payments straight to you, from an XBT wallet, on servers
               that take on-chain payments this way. Each booking asks for a slightly different amount (a
-              few sats under your fee) so its payment can be recognised. Use an address from a wallet you control, such as Sparrow. A single-signature
-              (bc1q…) or Taproot (bc1p…) address works best.
+              few sats under your fee) so its payment can be recognised. Use an address from a wallet you control, such as Shrike. A single-signature
+              (bc1q…) or Taproot (bc1p…) address works best. Use a different wallet from your XBTPay
+              store's: if they share one, XBTPay can hand out this address and a payment would count
+              twice, so MoreInLaw refuses it.
             </Typography>
             <TextField
-              label="Bitcoin address"
+              label="XBT address"
               placeholder="bc1q…"
               value={onchainAddressInput}
               onChange={(e) => setOnchainAddressInput(e.target.value)}

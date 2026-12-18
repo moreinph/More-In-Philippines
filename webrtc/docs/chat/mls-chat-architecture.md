@@ -107,6 +107,23 @@ hands the key over. Everything above the signer is the same code for both.
 5. Every state change (sent, received, joined a group) re-saves the snapshot,
    so the next reload is just as complete.
 
+**Device clocks: chat runs on the server's time:**
+
+Every invite, key package and group message carries a `created_at`, and both
+sides judge it: our code drops invites older than 180 s (room lines), openmls
+refuses a key package from a device more than 1 h ahead, and mdk-core drops a
+group message more than 5 min in the future. Judged on each device's own clock,
+a clock a few minutes off broke chat silently (seen on prod, 2026-12-16). So
+the browser measures its offset from the server (`GET /time`, `serverClock.ts`)
+before publishing its key package, judges ages with `serverNowS()`, and runs
+every engine call inside `withServerTime`, which points `Date.now` at the
+corrected time for the length of that synchronous call. The generated glue
+reads the time only through `Date.now` (a test in
+`mlsEngineServerTime.test.ts` fails if a rebuild adds another source), so the
+libraries' own checks and stamps use server time too. The 180 s window itself
+is unchanged: it is what keeps a replayed invite from an earlier call out. If
+`/time` can't be reached, the offset stays 0, which is the old behaviour.
+
 **Logout, relogin, and abandoned groups:**
 
 Logout deletes the snapshot (`clearMlsStateCache`), which is what keeps MLS

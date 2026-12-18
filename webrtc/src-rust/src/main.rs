@@ -124,9 +124,10 @@ use crate::components::database::database_query::{
     create_admin_calendar_event, delete_admin_calendar_event, get_admin_calendar_events,
     get_all_unavailable_slots, get_approved_lawyers_resources, get_booking_by_id,
     get_lawyer_unavailable_slots, get_lawyers, get_my_bookings, get_my_client_bookings,
-    get_my_client_bookings_summary, get_my_unavailable_slots, get_paralegal_resources, get_rooms,
-    get_user_bookings_from_a_lawyer, join_room, leave_room, release_slot, reserve_slot,
-    store_probono_docs, update_admin_calendar_event, update_task_status, update_unavailable_slot,
+    get_my_client_bookings_summary, get_my_external_blocks, get_my_unavailable_slots,
+    get_paralegal_resources, get_rooms, get_user_bookings_from_a_lawyer, join_room, leave_room,
+    release_slot, reserve_slot, store_probono_docs, update_admin_calendar_event,
+    update_task_status, update_unavailable_slot,
 };
 use crate::components::database::refund_actions::{
     give_destination, mark_paid, refund_for_booking,
@@ -192,6 +193,15 @@ async fn health(
             )
         })?;
     Ok(actix_web::HttpResponse::Ok().body("ok"))
+}
+
+/// The server's clock in Unix milliseconds. Chat measures a device's clock against it and runs
+/// on the corrected time, because a device clock minutes off made every chat invite look stale to
+/// the other side. `no-store`: a cached answer carries an old time and gives a wrong offset.
+async fn server_time() -> actix_web::HttpResponse {
+    actix_web::HttpResponse::Ok()
+        .insert_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
+        .json(serde_json::json!({ "now_ms": chrono::Utc::now().timestamp_millis() }))
 }
 
 /// The release label this server was deployed as (`git describe`, e.g. `v0.9.0`, or
@@ -272,8 +282,9 @@ fn start_slot_hold_sweeper(pool: sqlx::PgPool) {
         loop {
             interval.tick().await;
             match sqlx::query!(
-                "UPDATE public.lawyer_time_slots SET status = 'cancelled', updated_at = now()
-                 WHERE status = 'pending' AND reserved_until < now()"
+                "UPDATE public.lawyer_time_slots
+                    SET status = 'cancelled', updated_at = now(), lapsed_at = now()
+                  WHERE status = 'pending' AND reserved_until < now()"
             )
             .execute(&pool)
             .await
@@ -610,6 +621,7 @@ async fn main() -> std::io::Result<()> {
             )
             // Health Check
             .route("/health", web::get().to(health))
+            .route("/time", web::get().to(server_time))
             // WebSockets
             .route("/ws/dm/{peer_npub}", web::get().to(ws_dm)) // Encrypted 1:1 chat
             .route("/ws/{room_id}", web::get().to(ws_index)) // VideoConference
@@ -1289,6 +1301,10 @@ async fn main() -> std::io::Result<()> {
                                             // distinct resources, and actix's router matches
                                             // path before method, so the second registration
                                             // would shadow the first rather than adding a method.
+                                            .route(
+                                                "/external",
+                                                web::get().to(get_my_external_blocks),
+                                            )
                                             .service(
                                                 web::resource("/events")
                                                     .route(web::get().to(get_admin_calendar_events))
@@ -1850,5 +1866,33 @@ mod route_scope_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod server_time_tests {
+    use super::server_time;
+    use actix_web::{test, web, App};
+
+    #[actix_web::test]
+    async fn server_time_returns_now_ms_and_is_not_cached() {
+        let app = test::init_service(App::new().route("/time", web::get().to(server_time))).await;
+        let before = chrono::Utc::now().timestamp_millis();
+
+        let res =
+            test::call_service(&app, test::TestRequest::get().uri("/time").to_request()).await;
+
+        assert!(res.status().is_success());
+        let cache = res
+            .headers()
+            .get("cache-control")
+            .map(|v| v.to_str().unwrap().to_owned());
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        let body: serde_json::Value = test::read_body_json(res).await;
+        let now_ms = body["now_ms"].as_i64().expect("now_ms is a number");
+        assert!(
+            (now_ms - before).abs() < 5_000,
+            "now_ms {now_ms} far from {before}"
+        );
     }
 }

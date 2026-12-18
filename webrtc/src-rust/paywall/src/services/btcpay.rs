@@ -115,6 +115,8 @@ pub struct BtcPayInvoice {
     pub id: String,
     pub status: String, // "New", "Processing", "Expired", "Invalid", "Settled"
     pub amount: String,
+    #[serde(default)]
+    pub currency: String,
     #[serde(rename = "checkoutLink")]
     pub checkout_link: Option<String>,
 }
@@ -137,14 +139,6 @@ pub struct BtcPayPayment {
     pub value: String,
     pub status: String,
     // FIX: removed `destination` — was never read (dead_code warning)
-}
-
-#[derive(Deserialize, Debug)]
-pub struct BtcPayOnchainTx {
-    #[serde(rename = "transactionHash")]
-    pub transaction_hash: Option<String>,
-    // FIX: Option because the send response doesn't include status, only status-check responses do
-    pub status: Option<String>,
 }
 
 // ==================== BTCPay Client ====================
@@ -281,12 +275,11 @@ pub(crate) fn require_onchain(found: StoreMethods) -> Result<StoreMethods, Store
 /// The payment an invoice has received and the way it came: "onchain" or "lightning".
 pub(crate) fn pick_payment(
     methods: &[BtcPayPaymentMethod],
-) -> Option<(&'static str, &BtcPayPayment)> {
+) -> Option<(&'static str, &BtcPayPaymentMethod)> {
     let first = |wanted: fn(&str) -> bool| {
         methods
             .iter()
-            .filter(|m| wanted(&m.payment_method_id))
-            .find_map(|m| m.payments.first())
+            .find(|m| wanted(&m.payment_method_id) && !m.payments.is_empty())
     };
     first(is_onchain_method)
         .map(|p| ("onchain", p))
@@ -347,6 +340,10 @@ pub struct XbtInvoice {
     pub checkout_link: String,
     pub address: Option<String>,
 }
+
+/// What a client sees when the lawyer's XBTPay can't be reached (sweep X7).
+pub const XBTPAY_UNREACHABLE_MESSAGE: &str =
+    "XBTPay can't be reached right now. Try again in a few minutes, or choose another way to pay.";
 
 impl BtcPayClient {
     pub fn new(base_url: String, api_key: String, store_id: String) -> Self {
@@ -482,7 +479,11 @@ impl BtcPayClient {
             .header("Authorization", self.auth_header())
             .send()
             .await
-            .map_err(|e| format!("Could not reach the store server: {e}"))?;
+            .map_err(|e| {
+                // The error names the request URL, store id included: log it, never send it (X7).
+                tracing::warn!(error = %e, "store server unreachable");
+                XBTPAY_UNREACHABLE_MESSAGE.to_string()
+            })?;
         let status = response.status();
         if !status.is_success() {
             tracing::warn!(%status, %url, "store server refused a read");
@@ -662,46 +663,6 @@ impl BtcPayClient {
         })
     }
 
-    pub async fn pay_lightning_invoice(
-        &self,
-        bolt11: &str,
-        max_fee_percent: f64,
-    ) -> Result<(), String> {
-        let url = format!(
-            "{}/api/v1/stores/{}/lightning/BTC/pay",
-            self.base_url, self.store_id
-        );
-
-        let preview = &bolt11[..bolt11.len().min(20)];
-        println!("💸 Paying Lightning invoice via BTCPay: {}...", preview);
-
-        let response = self
-            .http_client
-            .post(&url)
-            .header("Authorization", self.auth_header())
-            .header("Content-Type", "application/json")
-            .json(&json!({
-                "BOLT11": bolt11,
-                "maxFeePercent": max_fee_percent
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to pay Lightning invoice: {}", e))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            tracing::error!(%status, %body, "BTCPay Lightning payment failed");
-            return Err(
-                "BTCPay declined the Lightning payment — ensure your store has a funded Lightning node."
-                    .to_string(),
-            );
-        }
-
-        println!("✅ Lightning payment sent via BTCPay");
-        Ok(())
-    }
-
     // ==================== On-chain Methods ====================
 
     pub async fn create_onchain_invoice(
@@ -808,16 +769,6 @@ impl BtcPayClient {
             .await
             .map_err(|e| format!("Failed to parse invoice status: {}", e))?;
 
-        if invoice.status == "Expired" || invoice.status == "Invalid" {
-            return Ok(OnchainStatus {
-                invoice_status: invoice.status,
-                txid: None,
-                amount_sats: None,
-                is_settled: false,
-                paid_via: None,
-            });
-        }
-
         let pm_url = format!(
             "{}/api/v1/stores/{}/invoices/{}/payment-methods",
             self.base_url, self.store_id, invoice_id
@@ -832,13 +783,7 @@ impl BtcPayClient {
             .map_err(|e| format!("Failed to get payment methods: {}", e))?;
 
         if !pm_resp.status().is_success() {
-            return Ok(OnchainStatus {
-                invoice_status: invoice.status,
-                txid: None,
-                amount_sats: None,
-                is_settled: false,
-                paid_via: None,
-            });
+            return Ok(onchain_status_from(&invoice.status, None, &[]));
         }
 
         let methods: Vec<BtcPayPaymentMethod> = pm_resp
@@ -846,137 +791,82 @@ impl BtcPayClient {
             .await
             .map_err(|e| format!("Failed to parse payment methods: {}", e))?;
 
-        if let Some((via, payment)) = pick_payment(&methods) {
-            let btc_amount: f64 = payment.value.parse().unwrap_or(0.0);
-            let amount_sats = (btc_amount * 100_000_000.0).round() as i64;
+        let fee = invoice_fee_sats(&invoice.amount, &invoice.currency);
+        Ok(onchain_status_from(&invoice.status, fee, &methods))
+    }
+}
 
-            return Ok(OnchainStatus {
-                invoice_status: invoice.status.clone(),
-                txid: Some(payment_reference(via, &payment.id)),
-                amount_sats: Some(amount_sats),
-                is_settled: payment.status == "Settled" || invoice.status == "Settled",
-                paid_via: Some(via),
-            });
-        }
+fn coin_to_sats(amount: &str) -> i64 {
+    (amount.parse::<f64>().unwrap_or(0.0) * 100_000_000.0).round() as i64
+}
 
-        Ok(OnchainStatus {
-            invoice_status: invoice.status,
+/// The fee an invoice asks for, in sats. XBTPay stores price in whole sats (XBTSATS); a
+/// pre-fork store in BTC. Any other currency was never made by MoreInLaw.
+pub(crate) fn invoice_fee_sats(amount: &str, currency: &str) -> Option<i64> {
+    match currency {
+        "XBTSATS" | "SATS" => amount.parse().ok(),
+        "BTC" => amount.parse::<f64>().ok().map(|_| coin_to_sats(amount)),
+        _ => None,
+    }
+}
+
+/// Reads an invoice's payment state. MoreInLaw judges "paid" itself, from the payments
+/// against the fee: XBTPay settles one payment on its own even when short (F9: 2,000 of 3,000
+/// booked), and after a second payment adds a network fee to what it calls due (F12: a 1,000
+/// shortfall was asked as 11,000). So the client is only ever asked for the rest of the fee,
+/// and XBTPay's own invoice status is used only when the fee can't be read.
+pub(crate) fn onchain_status_from(
+    invoice_status: &str,
+    fee_sats: Option<i64>,
+    methods: &[BtcPayPaymentMethod],
+) -> OnchainStatus {
+    let Some((via, method)) = pick_payment(methods) else {
+        return OnchainStatus {
+            invoice_status: invoice_status.to_string(),
             txid: None,
             amount_sats: None,
             is_settled: false,
+            covered: false,
+            confirmed: false,
+            due_sats: None,
             paid_via: None,
-        })
-    }
-
-    /// Send Bitcoin on-chain to an address — used to forward to lawyer.
-    /// Requires a HOT WALLET (not watch-only) in your BTCPay store.
-    pub async fn send_onchain(
-        &self,
-        address: &str,
-        amount_sats: i64,
-        fee_rate: u32,
-    ) -> Result<String, String> {
-        if address.is_empty() || address.len() < 26 {
-            return Err("Invalid Bitcoin address".to_string());
-        }
-        if amount_sats <= 546 {
-            return Err(format!(
-                "Amount {} sats is below dust limit (546 sats)",
-                amount_sats
-            ));
-        }
-
-        // FIX: correct Greenfield API path — note "OnChain" is case-sensitive (capital O and C)
-        let url = format!(
-            "{}/api/v1/stores/{}/payment-methods/OnChain/BTC/wallet/transactions",
-            self.base_url, self.store_id
-        );
-
-        let amount_btc = amount_sats as f64 / 100_000_000.0;
-        let amount_str = format!("{:.8}", amount_btc);
-
-        println!(
-            "📤 Sending {} sats ({} BTC) to {} via BTCPay",
-            amount_sats, amount_str, address
-        );
-        println!("📡 POST {}", url);
-
-        let mut attempts = 0u32;
-        loop {
-            attempts += 1;
-
-            let response = self
-                .http_client
-                .post(&url)
-                .header("Authorization", self.auth_header())
-                .header("Content-Type", "application/json")
-                .json(&json!({
-                    "destinations": [{
-                        "destination": address,
-                        "amount": amount_str,
-                        "subtractFromAmount": false
-                    }],
-                    // FIX: correct field name is "feeRate" (camelCase), not "feerate"
-                    "feeRate": fee_rate,
-                    // FIX: required — without this BTCPay only creates a PSBT and doesn't broadcast
-                    "proceedWithBroadcast": true,
-                    "proceedWithPayjoin": false
-                }))
-                .send()
-                .await;
-
-            match response {
-                Ok(resp) if resp.status().is_success() => {
-                    let tx: BtcPayOnchainTx = resp
-                        .json()
-                        .await
-                        .map_err(|e| format!("Failed to parse send response: {}", e))?;
-
-                    let txid = tx.transaction_hash.ok_or_else(|| {
-                        "BTCPay returned success but no transactionHash".to_string()
-                    })?;
-
-                    println!("✅ On-chain send successful. TxID: {}", txid);
-                    return Ok(txid);
-                }
-                Ok(resp) => {
-                    let status = resp.status();
-                    let body = resp.text().await.unwrap_or_default();
-                    let msg = format!(
-                        "HTTP {} — {}",
-                        status,
-                        if body.is_empty() {
-                            "no body".to_string()
-                        } else {
-                            body
-                        }
-                    );
-                    if attempts >= 3 {
-                        return Err(format!(
-                            "BTCPay send failed after {} attempts: {}\n\
-                             Diagnostics:\n\
-                             • 404 = wrong URL or demo server limitation (demo can't send)\n\
-                             • 403 = API key missing 'btcpay.store.canmodifystoresettings' permission\n\
-                             • 400 = insufficient wallet balance or invalid address\n\
-                             • URL used: {}",
-                            attempts, msg, url
-                        ));
-                    }
-                    eprintln!("⚠️ Attempt {}/3 failed: {}", attempts, msg);
-                }
-                Err(e) => {
-                    if attempts >= 3 {
-                        return Err(format!(
-                            "BTCPay network error after {} attempts: {}",
-                            attempts, e
-                        ));
-                    }
-                    eprintln!("⚠️ Attempt {}/3 error: {}", attempts, e);
-                }
-            }
-
-            tokio::time::sleep(Duration::from_secs(2u64.pow(attempts - 1))).await;
-        }
+            references: Vec::new(),
+        };
+    };
+    // An Invalid payment (replaced or double-spent) is money that never arrived.
+    let valid: Vec<&BtcPayPayment> = method
+        .payments
+        .iter()
+        .filter(|p| p.status != "Invalid")
+        .collect();
+    let received: i64 = valid.iter().map(|p| coin_to_sats(&p.value)).sum();
+    let all_confirmed = !valid.is_empty() && valid.iter().all(|p| p.status == "Settled");
+    let (covered, due) = match fee_sats {
+        Some(fee) => (
+            invoice_status != "Invalid" && received >= fee,
+            (fee - received).max(0),
+        ),
+        None => (
+            matches!(invoice_status, "Processing" | "Settled"),
+            coin_to_sats(&method.due).max(0),
+        ),
+    };
+    OnchainStatus {
+        invoice_status: invoice_status.to_string(),
+        txid: Some(payment_reference(
+            via,
+            &valid.first().copied().unwrap_or(&method.payments[0]).id,
+        )),
+        amount_sats: Some(received),
+        is_settled: covered && (all_confirmed || invoice_status == "Settled"),
+        covered,
+        confirmed: all_confirmed || invoice_status == "Settled",
+        due_sats: Some(due),
+        paid_via: Some(via),
+        references: valid
+            .iter()
+            .map(|p| (payment_reference(via, &p.id), coin_to_sats(&p.value)))
+            .collect(),
     }
 }
 
@@ -987,8 +877,17 @@ pub struct OnchainStatus {
     pub txid: Option<String>,
     pub amount_sats: Option<i64>,
     pub is_settled: bool,
+    /// The whole fee has arrived (confirmed or not); false while a payment is short of it.
+    pub covered: bool,
+    /// Every valid payment is in a block (or XBTPay settled the invoice): none can be replaced.
+    pub confirmed: bool,
+    /// What is left of the fee; never XBTPay's own due, which can include its network fee.
+    pub due_sats: Option<i64>,
     /// "onchain" or "lightning" once a payment is in hand.
     pub paid_via: Option<&'static str>,
+    /// Every valid payment as (reference, sats), in XBTPay's order: a fee paid in two goes has
+    /// two (sweep F13). `txid` is the first of them.
+    pub references: Vec<(String, i64)>,
 }
 
 // ==================== LNURL Resolution ====================
@@ -1112,13 +1011,8 @@ pub struct BtcPayOnchainPayment {
     pub lawyer_amount_sats: Option<i64>,
     pub paid: bool,
     pub forwarded: bool,
-    pub forward_txid: Option<String>,
-    pub forward_error: Option<String>,
-    pub forward_attempts: Option<i32>,
-    pub last_forward_attempt: Option<chrono::DateTime<chrono::Utc>>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub paid_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub forwarded_at: Option<chrono::DateTime<chrono::Utc>>,
     pub expires_at: chrono::DateTime<chrono::Utc>,
     /// Set only on static-address rows ('awaiting' | 'seen' | 'confirmed' | 'expired'); NULL
     /// on BTCPay rows. Defaulted so queries that don't select it still read into this struct.
@@ -1162,6 +1056,9 @@ pub async fn create_btcpay_onchain_payment(
     btcpay_invoice_id: String,
     address: String,
     expires_at: chrono::DateTime<chrono::Utc>,
+    // The client's held slot, as they sent it: the XBTPay watcher books it only after checking
+    // it is still this client's own hold with this lawyer (F10).
+    slot_id: Option<i64>,
 ) -> Result<i32, sqlx::Error> {
     // NOTE: `forwarded = TRUE` at creation is intentional. On-chain payments now land
     // directly in the lawyer's OWN BTCPay store (the invoice is created there), so there
@@ -1172,8 +1069,9 @@ pub async fn create_btcpay_onchain_payment(
     let result = sqlx::query(
         r#"
         INSERT INTO btcpay_onchain_payments
-        (lawyer_id, client_id, btcpay_invoice_id, address, paid, forwarded, created_at, expires_at)
-        VALUES ($1, $2, $3, $4, FALSE, TRUE, CURRENT_TIMESTAMP, $5)
+        (lawyer_id, client_id, btcpay_invoice_id, address, paid, forwarded, created_at, expires_at,
+         slot_id)
+        VALUES ($1, $2, $3, $4, FALSE, TRUE, CURRENT_TIMESTAMP, $5, $6)
         RETURNING id
         "#,
     )
@@ -1182,6 +1080,7 @@ pub async fn create_btcpay_onchain_payment(
     .bind(&btcpay_invoice_id)
     .bind(&address)
     .bind(expires_at)
+    .bind(slot_id)
     .fetch_one(db)
     .await?;
 
@@ -1304,9 +1203,7 @@ pub async fn get_btcpay_onchain_payment(
         SELECT id, lawyer_id, client_id,
                COALESCE(btcpay_invoice_id, '') AS btcpay_invoice_id, address, txid,
                amount_received_sats, platform_fee_sats, lawyer_amount_sats,
-               paid, forwarded, forward_txid, forward_error,
-               forward_attempts, last_forward_attempt,
-               created_at, paid_at, forwarded_at, expires_at, watch_status,
+               paid, forwarded, created_at, paid_at, expires_at, watch_status,
                expected_amount_sats, bolt12_invoice, payment_hash, receipt_preimage,
                slot_id, paid_via, bridge_hold_invoice, bridge_incoming_msat,
                bridge_outgoing_msat, bridge_spread::float8 AS bridge_spread, bridge_cltv_delta,
@@ -1318,213 +1215,6 @@ pub async fn get_btcpay_onchain_payment(
     .bind(payment_id)
     .fetch_optional(db)
     .await
-}
-
-pub async fn record_btcpay_forward_error(
-    db: &Pool<Postgres>,
-    payment_id: i32,
-    error: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"
-        UPDATE btcpay_onchain_payments
-        SET forward_error = $1,
-            forward_attempts = COALESCE(forward_attempts, 0) + 1,
-            last_forward_attempt = CURRENT_TIMESTAMP
-        WHERE id = $2
-        "#,
-    )
-    .bind(error)
-    .bind(payment_id)
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-/// Forward on-chain payment to lawyer using BTCPay.
-pub async fn forward_onchain_to_lawyer(
-    btcpay: &BtcPayClient,
-    db: &Pool<Postgres>,
-    payment_id: i32,
-    lawyer_id: i32,
-    amount_sats: i64,
-) -> Result<(), String> {
-    println!(
-        "🔄 Forwarding payment #{} to lawyer #{}",
-        payment_id, lawyer_id
-    );
-
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(|e| format!("Failed to start transaction: {}", e))?;
-
-    // `FOR UPDATE OF u` keeps the lock on the lawyer's `users` row, as before; the address itself now
-    // lives on `lawyer_payment_methods` and a lawyer with no row there simply reads NULL.
-    let row = sqlx::query(
-        "SELECT lpm.onchain_address FROM users u \
-         LEFT JOIN lawyer_payment_methods lpm ON lpm.user_id = u.id \
-         WHERE u.id = $1 FOR UPDATE OF u",
-    )
-    .bind(lawyer_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| format!("DB error: {}", e))?;
-
-    let lawyer_address: String = match row {
-        Some(r) => r
-            .try_get("onchain_address")
-            .map_err(|_| format!("Lawyer #{} has no onchain_address column", lawyer_id))?,
-        None => {
-            let _ = tx.rollback().await;
-            let err = format!("Lawyer #{} not found", lawyer_id);
-            let _ = record_btcpay_forward_error(db, payment_id, &err).await;
-            return Err(err);
-        }
-    };
-
-    if lawyer_address.is_empty() {
-        let _ = tx.rollback().await;
-        let err = format!("Lawyer #{} has no onchain_address set", lawyer_id);
-        let _ = record_btcpay_forward_error(db, payment_id, &err).await;
-        return Err(err);
-    }
-
-    let already_forwarded =
-        sqlx::query("SELECT forwarded FROM btcpay_onchain_payments WHERE id = $1 FOR UPDATE")
-            .bind(payment_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| format!("DB error: {}", e))?
-            .map(|r| r.get::<bool, _>("forwarded"))
-            .unwrap_or(false);
-
-    if already_forwarded {
-        let _ = tx.rollback().await;
-        let err = format!("Payment #{} already forwarded", payment_id);
-        let _ = record_btcpay_forward_error(db, payment_id, &err).await;
-        return Err(err);
-    }
-
-    let _ = tx.rollback().await; // release locks before network call
-
-    let forward_txid = match btcpay.send_onchain(&lawyer_address, amount_sats, 10).await {
-        Ok(txid) => txid,
-        Err(e) => {
-            let _ = record_btcpay_forward_error(db, payment_id, &e).await;
-            return Err(e);
-        }
-    };
-
-    let marked = sqlx::query(
-        r#"
-        UPDATE btcpay_onchain_payments
-        SET forwarded = TRUE,
-            forward_txid = $1,
-            forwarded_at = CURRENT_TIMESTAMP,
-            forward_error = NULL
-        WHERE id = $2 AND forwarded = FALSE
-        RETURNING id
-        "#,
-    )
-    .bind(&forward_txid)
-    .bind(payment_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| format!("Failed to mark forwarded: {}", e))?;
-
-    if marked.is_none() {
-        return Err(format!(
-            "Payment #{} already forwarded by another process",
-            payment_id
-        ));
-    }
-
-    println!(
-        "✅ Payment #{} forwarded. TxID: {}",
-        payment_id, forward_txid
-    );
-    Ok(())
-}
-
-/// Atomically claim an invoice for a Lightning forward attempt.
-///
-/// Increments `forward_attempts`, stamps `last_forward_attempt`, and clears any
-/// stale `forward_error` — but only while the invoice is still unforwarded
-/// (`AND forwarded_to_lawyer = FALSE`). Returns `Ok(true)` if this call claimed
-/// the row (caller owns the attempt), `Ok(false)` if it was already forwarded.
-///
-/// The claim owns the attempt counter, so other failure paths only record error
-/// text — they must NOT increment `forward_attempts` again.
-pub async fn claim_lightning_forward(
-    db: &Pool<Postgres>,
-    invoice_id: i32,
-) -> Result<bool, sqlx::Error> {
-    let row = sqlx::query(
-        r#"
-        UPDATE invoices
-        SET forward_attempts = COALESCE(forward_attempts, 0) + 1,
-            last_forward_attempt = CURRENT_TIMESTAMP,
-            forward_error = NULL
-        WHERE id = $1 AND forwarded_to_lawyer = FALSE
-        RETURNING id
-        "#,
-    )
-    .bind(invoice_id)
-    .fetch_optional(db)
-    .await?;
-
-    Ok(row.is_some())
-}
-
-/// Invoices eligible for a Lightning forward: paid, not yet forwarded, and under
-/// the retry cap of 5. Returns `(id, lawyer_wallet, amount_forwarded_to_lawyer_sats,
-/// forward_attempts)`. Shared by the forwarder loop and its tests.
-// ─── TEMPORARY (test scaffolding — REMOVE after forwarding-retry testing is signed off) ───
-// Exposes a pure, DB-free unit test of the retry cap so the retry logic can be
-// checked from the terminal without Postgres. On removal: delete this block and
-// revert the lightning loop's check in services/forwarder.rs back to the inline
-// `attempts + 1 >= 5`. The production cap in the SQL (`< 5`) is intentionally
-// left untouched.
-/// Max forward attempts before a payment is left for manual intervention.
-pub const MAX_FORWARD_ATTEMPTS: i32 = 5;
-
-/// Pure rule: was `attempts` (the count AFTER an attempt) the last allowed one?
-pub fn attempts_exhausted(attempts: i32) -> bool {
-    attempts >= MAX_FORWARD_ATTEMPTS
-}
-// ─── end TEMPORARY ────────────────────────────────────────────────────────────────────
-
-pub async fn select_forwardable_lightning_invoices(
-    db: &Pool<Postgres>,
-) -> Result<Vec<(i32, String, i32, i32)>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"
-        SELECT id, lawyer_wallet, amount_forwarded_to_lawyer_sats,
-               COALESCE(forward_attempts, 0) AS forward_attempts
-        FROM invoices
-        WHERE paid = TRUE
-          AND forwarded_to_lawyer = FALSE
-          AND direct_verification_method IS NULL
-          AND COALESCE(forward_attempts, 0) < 5
-        ORDER BY created_at ASC
-        LIMIT 10
-        "#,
-    )
-    .fetch_all(db)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|r| {
-            (
-                r.get::<i32, _>("id"),
-                r.get::<String, _>("lawyer_wallet"),
-                r.get::<i32, _>("amount_forwarded_to_lawyer_sats"),
-                r.get::<i32, _>("forward_attempts"),
-            )
-        })
-        .collect())
 }
 
 /// A BOLT11 invoice minted by an external LNURL / Lightning-Address wallet, plus its
@@ -1543,13 +1233,10 @@ pub struct LnurlInvoice {
 /// When `zap_recipient` is `Some((platform_keys, lawyer_pubkey_hex))` and the wallet
 /// advertises `allowsNostr`, a signed zap request (kind 9734, see `services::nip57`) is
 /// built for the (now-known) msats amount and attached to the callback via `nostr=`.
-/// Passing `None` (as the custodial forwarder does) skips this entirely, since a zap
-/// request only matters to the direct non-custodial paths.
+/// Passing `None` skips this entirely.
 ///
-/// Shared LNURL client for both flows:
-///   - direct non-custodial: the client pays the returned `pr`, confirmed via `verify`
-///     or (if attached) the resulting NIP-57 zap receipt
-///   - custodial forwarder (`forward_lightning_to_lawyer`): ignores `verify` and `nip57`
+/// The client pays the returned `pr`, confirmed via `verify` or (if attached) the resulting
+/// NIP-57 zap receipt.
 pub async fn lnurl_request_invoice(
     http_client: &reqwest::Client,
     lawyer_wallet: &str,
@@ -1670,7 +1357,7 @@ pub async fn lnurl_request_invoice(
     // successfully above — reflect that in `nip57.allows_nostr` so callers only see a
     // "zap available" signal when a receipt can genuinely arrive for THIS invoice (the
     // wallet might support NIP-57 in general but we still skip it when the caller didn't
-    // ask, e.g. the custodial forwarder, or when signing failed).
+    // ask, or when signing failed).
     nip57.allows_nostr = zap_request_param.is_some();
 
     // Step 2: Request BOLT11 from callback
@@ -1757,84 +1444,6 @@ pub async fn check_lnurl_verify(
         .unwrap_or(false))
 }
 
-/// Forward Lightning payment to lawyer.
-///
-/// FIX: no longer uses crate::utils::to_lnurl_endpoint (Lightning Address only).
-/// Now uses resolve_lnurl_endpoint which handles all three wallet formats:
-///   - Lightning Address:  user@domain.com
-///   - LNURL bech32:       lnurl1dp68...
-///   - Raw HTTPS URL:      https://domain/lnurlp/user
-pub async fn forward_lightning_to_lawyer(
-    btcpay: &BtcPayClient,
-    http_client: &reqwest::Client,
-    db: &Pool<Postgres>,
-    invoice_id: i32,
-    lawyer_wallet: &str,
-    amount_sats: i32,
-) -> Result<(), String> {
-    println!(
-        "🔄 Forwarding {} sats to lawyer wallet: {}",
-        amount_sats, lawyer_wallet
-    );
-
-    // Claim the invoice before doing any network work. This increments the
-    // attempt counter (so every failure path counts toward the retry cap) and
-    // skips the forward if the row was already forwarded — no double-pay.
-    if !claim_lightning_forward(db, invoice_id).await.map_err(|e| {
-        format!(
-            "Failed to claim invoice {} for forwarding: {}",
-            invoice_id, e
-        )
-    })? {
-        println!("↩️  Invoice {} already forwarded — skipping", invoice_id);
-        return Ok(());
-    }
-
-    // Resolve the wallet, fetch LNURL metadata, and mint the lawyer's BOLT11.
-    // (Shared with the direct non-custodial flow; the forwarder ignores `verify`.)
-    let lawyer_bolt11 = lnurl_request_invoice(http_client, lawyer_wallet, amount_sats, None)
-        .await?
-        .pr;
-
-    println!(
-        "📄 Got lawyer invoice: {}...",
-        &lawyer_bolt11[..lawyer_bolt11.len().min(30)]
-    );
-
-    // Step 3: Persist lawyer invoice
-    sqlx::query("UPDATE invoices SET lawyer_invoice = $1 WHERE id = $2")
-        .bind(&lawyer_bolt11)
-        .bind(invoice_id)
-        .execute(db)
-        .await
-        .map_err(|e| format!("Failed to store lawyer invoice: {}", e))?;
-
-    // Step 4: Pay via BTCPay
-    match btcpay.pay_lightning_invoice(&lawyer_bolt11, 1.0).await {
-        Ok(()) => {
-            // Idempotent success-mark: only flips a still-unforwarded row and
-            // clears any stale forward_error from earlier attempts.
-            sqlx::query(
-                "UPDATE invoices
-                 SET forwarded_to_lawyer = TRUE, forwarded_at = CURRENT_TIMESTAMP, forward_error = NULL
-                 WHERE id = $1 AND forwarded_to_lawyer = FALSE
-                 RETURNING id"
-            )
-            .bind(invoice_id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| format!("Failed to mark forwarded: {}", e))?;
-
-            println!("✅ Lightning payment forwarded to lawyer");
-            Ok(())
-        }
-        // The forwarder loop records forward_error for ALL failure paths
-        // (pre-pay LNURL errors included) and the claim already counted this
-        // attempt, so just propagate the error.
-        Err(e) => Err(e),
-    }
-}
-
 // ==================== Table Init ====================
 
 pub async fn init_btcpay_onchain_table(db: &Pool<Postgres>) -> Result<(), sqlx::Error> {
@@ -1863,16 +1472,6 @@ pub async fn init_btcpay_onchain_table(db: &Pool<Postgres>) -> Result<(), sqlx::
             forwarded_at TIMESTAMPTZ,
             expires_at TIMESTAMPTZ NOT NULL
         )
-    "#,
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        r#"
-        CREATE INDEX IF NOT EXISTS idx_btcpay_forward_ready
-        ON btcpay_onchain_payments(paid, forwarded)
-        WHERE forwarded = FALSE
     "#,
     )
     .execute(db)
@@ -2038,6 +1637,22 @@ pub async fn create_xbtpay_user(
 mod tests {
     use super::*;
 
+    // Sweep X7: a dead XBTPay must not show the client the store's URL or id.
+    #[tokio::test]
+    async fn unreachable_xbtpay_names_no_url_or_store_id() {
+        let client = BtcPayClient::new(
+            "http://127.0.0.1:9".to_string(),
+            "key".to_string(),
+            "STOREID46wWFgqm".to_string(),
+        )
+        .with_asset(StoreAsset::Xbt);
+        let err = client.create_xbt_invoice(3000, None).await.unwrap_err();
+        assert_eq!(err.code, "XBTPAY_UNREACHABLE");
+        assert_eq!(err.message, XBTPAY_UNREACHABLE_MESSAGE);
+        assert!(!err.message.contains("STOREID46wWFgqm"));
+        assert!(!err.message.contains("127.0.0.1"));
+    }
+
     #[test]
     fn test_lightning_address() {
         let url = resolve_lnurl_endpoint("alice@getalby.com").unwrap();
@@ -2163,7 +1778,7 @@ mod xbtpay_tests {
                     "destination": m.get("destination").cloned().unwrap_or("".into()),
                     "activated": true,
                     "totalPaid": "0",
-                    "due": "0",
+                    "due": m.get("due").cloned().unwrap_or("0".into()),
                     "payments": m.get("payments").cloned().unwrap_or(serde_json::json!([])),
                 })
             })
@@ -2375,9 +1990,9 @@ mod xbtpay_tests {
                 {"id": "ab12-cd34", "value": "0.00001000", "status": "Settled"}
             ]}
         ]));
-        let (via, payment) = pick_payment(&methods).unwrap();
+        let (via, method) = pick_payment(&methods).unwrap();
         assert_eq!(via, "lightning");
-        assert_eq!(payment_reference(via, &payment.id), "ab12-cd34");
+        assert_eq!(payment_reference(via, &method.payments[0].id), "ab12-cd34");
     }
 
     #[test]
@@ -2390,9 +2005,9 @@ mod xbtpay_tests {
                 {"id": "txid-0", "value": "0.00000600", "status": "Processing"}
             ]}
         ]));
-        let (via, payment) = pick_payment(&methods).unwrap();
+        let (via, method) = pick_payment(&methods).unwrap();
         assert_eq!(via, "onchain");
-        assert_eq!(payment_reference(via, &payment.id), "txid");
+        assert_eq!(payment_reference(via, &method.payments[0].id), "txid");
     }
 
     #[test]
@@ -2402,5 +2017,219 @@ mod xbtpay_tests {
             {"paymentMethodId": "XBT-LN", "destination": "lnxbt1invoice"}
         ]));
         assert!(pick_payment(&methods).is_none());
+    }
+
+    fn chain_payments(due: &str, values: &[(&str, &str)]) -> Vec<BtcPayPaymentMethod> {
+        let payments: Vec<serde_json::Value> = values
+            .iter()
+            .enumerate()
+            .map(|(i, (value, status))| {
+                serde_json::json!({"id": format!("tx{}-0", i), "value": value, "status": status})
+            })
+            .collect();
+        invoice_methods(serde_json::json!([
+            {"paymentMethodId": "XBT-CHAIN", "destination": "xbt1qaddress", "due": due, "payments": payments}
+        ]))
+    }
+
+    const FEE: Option<i64> = Some(3_000);
+
+    // Sweep F13: a fee paid in two goes lists both transactions, not just the first; a replaced
+    // (Invalid) payment is left out.
+    #[test]
+    fn every_valid_payment_is_a_reference() {
+        let s = onchain_status_from(
+            "Settled",
+            FEE,
+            &chain_payments(
+                "0",
+                &[
+                    ("0.00002000", "Settled"),
+                    ("0.00000500", "Invalid"),
+                    ("0.00011000", "Settled"),
+                ],
+            ),
+        );
+        assert_eq!(
+            s.references,
+            vec![("tx0".to_string(), 2_000), ("tx2".to_string(), 11_000)]
+        );
+    }
+
+    #[test]
+    fn partial_payment_confirmed_is_not_settled() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments("0.00001000", &[("0.00002000", "Settled")]),
+        );
+        assert!(!s.is_settled);
+        assert!(!s.covered);
+        assert_eq!(s.amount_sats, Some(2_000));
+        assert_eq!(s.due_sats, Some(1_000));
+        assert_eq!(s.txid.as_deref(), Some("tx0"));
+    }
+
+    // F12: XBTPay adds a network fee once a client pays in two goes, so its own "due" asked
+    // 11,000 for a 1,000 shortfall. The remainder of the fee is all MoreInLaw asks for.
+    #[test]
+    fn shortfall_ignores_the_network_fee_xbtpay_adds() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments("0.00011000", &[("0.00002000", "Settled")]),
+        );
+        assert_eq!(s.due_sats, Some(1_000));
+    }
+
+    #[test]
+    fn top_up_to_the_fee_is_covered_though_xbtpay_still_wants_its_network_fee() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments(
+                "0.00010000",
+                &[("0.00002000", "Settled"), ("0.00001000", "Processing")],
+            ),
+        );
+        assert!(s.covered);
+        assert!(!s.is_settled);
+        assert_eq!(s.amount_sats, Some(3_000));
+        assert_eq!(s.due_sats, Some(0));
+    }
+
+    #[test]
+    fn covered_payments_settle_once_every_one_is_confirmed() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments(
+                "0.00010000",
+                &[("0.00002000", "Settled"), ("0.00001000", "Settled")],
+            ),
+        );
+        assert!(s.covered);
+        assert!(s.is_settled);
+    }
+
+    #[test]
+    fn full_payment_unconfirmed_is_covered_not_settled() {
+        let s = onchain_status_from(
+            "Processing",
+            FEE,
+            &chain_payments("0", &[("0.00003000", "Processing")]),
+        );
+        assert!(s.covered);
+        assert!(!s.is_settled);
+        assert_eq!(s.paid_via, Some("onchain"));
+    }
+
+    #[test]
+    fn full_payment_confirmed_is_settled() {
+        let s = onchain_status_from(
+            "Settled",
+            FEE,
+            &chain_payments("0", &[("0.00003000", "Settled")]),
+        );
+        assert!(s.covered);
+        assert!(s.is_settled);
+        assert_eq!(s.amount_sats, Some(3_000));
+    }
+
+    #[test]
+    fn overpayment_is_covered_with_the_full_amount() {
+        let s = onchain_status_from(
+            "Settled",
+            FEE,
+            &chain_payments("0", &[("0.00004000", "Settled")]),
+        );
+        assert_eq!(s.amount_sats, Some(4_000));
+        assert_eq!(s.due_sats, Some(0));
+        assert!(s.is_settled);
+    }
+
+    // XBTPay expires an invoice it still counts as short (its network fee), after MoreInLaw
+    // has booked it; the booking's own expiry decides lateness, not XBTPay's.
+    #[test]
+    fn covered_payment_stays_covered_when_xbtpay_expires_the_invoice() {
+        let s = onchain_status_from(
+            "Expired",
+            FEE,
+            &chain_payments("0.00010000", &[("0.00003000", "Settled")]),
+        );
+        assert!(s.covered);
+        assert!(s.is_settled);
+    }
+
+    #[test]
+    fn expired_part_paid_reports_amount() {
+        let s = onchain_status_from(
+            "Expired",
+            FEE,
+            &chain_payments("0.00001000", &[("0.00002000", "Settled")]),
+        );
+        assert_eq!(s.amount_sats, Some(2_000));
+        assert!(!s.covered);
+        assert!(!s.is_settled);
+    }
+
+    #[test]
+    fn invalid_payments_count_for_nothing() {
+        let s = onchain_status_from(
+            "New",
+            FEE,
+            &chain_payments(
+                "0.00001000",
+                &[("0.00003000", "Invalid"), ("0.00002000", "Settled")],
+            ),
+        );
+        assert_eq!(s.amount_sats, Some(2_000));
+        assert!(!s.covered);
+        assert_eq!(s.due_sats, Some(1_000));
+    }
+
+    #[test]
+    fn an_invalid_invoice_is_never_covered() {
+        let s = onchain_status_from(
+            "Invalid",
+            FEE,
+            &chain_payments("0", &[("0.00003000", "Settled")]),
+        );
+        assert!(!s.covered);
+        assert!(!s.is_settled);
+    }
+
+    #[test]
+    fn unknown_fee_falls_back_to_xbtpay_status() {
+        let s = onchain_status_from(
+            "Processing",
+            None,
+            &chain_payments("0", &[("0.00003000", "Processing")]),
+        );
+        assert!(s.covered);
+        let s = onchain_status_from(
+            "New",
+            None,
+            &chain_payments("0.00001000", &[("0.00002000", "Settled")]),
+        );
+        assert!(!s.covered);
+        assert_eq!(s.due_sats, Some(1_000));
+    }
+
+    #[test]
+    fn invoice_fee_reads_whole_sats_or_btc() {
+        assert_eq!(invoice_fee_sats("3000", "XBTSATS"), Some(3_000));
+        assert_eq!(invoice_fee_sats("3000", "SATS"), Some(3_000));
+        assert_eq!(invoice_fee_sats("0.00003000", "BTC"), Some(3_000));
+        assert_eq!(invoice_fee_sats("3000", "USD"), None);
+        assert_eq!(invoice_fee_sats("abc", "XBTSATS"), None);
+    }
+
+    #[test]
+    fn no_payment_reports_nothing() {
+        let s = onchain_status_from("New", FEE, &chain_payments("0.00003000", &[]));
+        assert_eq!(s.amount_sats, None);
+        assert_eq!(s.txid, None);
+        assert!(!s.covered);
     }
 }

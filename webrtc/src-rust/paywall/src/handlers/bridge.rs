@@ -168,8 +168,18 @@ async fn fee_sats(db: &Database, lawyer_id: i64) -> Result<Option<i64>, sqlx::Er
     .await
 }
 
-/// The `bridge` / `bridge_reason` part of `/onchain-options`. Switch off or not set up: no
-/// reason, so the screen shows "not set up" like the other options.
+/// Why the bridge is crossed out when this server has it switched off (sweep X9): the same
+/// words the payment endpoint refuses with, so the client isn't told the lawyer skipped it.
+pub(crate) const BRIDGE_HELD_MSG: &str =
+    "Paying through a lawyer's bridge isn't available on this server.";
+
+pub(crate) fn bridge_held_json() -> Value {
+    json!({"bridge": false, "bridge_reason": "BRIDGE_OFF", "bridge_reason_text": BRIDGE_HELD_MSG})
+}
+
+/// The `bridge` / `bridge_reason` part of `/onchain-options`. Switched off on this server: the
+/// held reason. Not set up by the lawyer: no reason, so the screen shows "not set up" like the
+/// other options.
 pub async fn bridge_options_json(
     db: &Database,
     cache: &BridgeInfoCache,
@@ -178,7 +188,7 @@ pub async fn bridge_options_json(
 ) -> Value {
     let off = json!({"bridge": false, "bridge_reason": null, "bridge_reason_text": null});
     if !config.bridge_enabled {
-        return off;
+        return bridge_held_json();
     }
     let (settings, fee) = match (
         load_settings(db, lawyer_id).await,
@@ -499,6 +509,8 @@ pub async fn generate_bridge_payment(
             return db_error(e);
         }
     };
+    let hold = expires_at + chrono::Duration::seconds(EXPIRED_GRACE_S);
+    crate::services::onchain_watcher::hold_until(&db.pool, slot_id, client_id, hold).await;
     match get_btcpay_onchain_payment(&db.pool, id).await {
         Ok(Some(p)) => HttpResponse::Ok().json(generate_json(&p)),
         Ok(None) => db_error(sqlx::Error::RowNotFound),
@@ -1072,6 +1084,14 @@ pub async fn probe_bridge(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_bridge_held_on_this_server_says_why() {
+        let v = bridge_held_json();
+        assert_eq!(v["bridge"], false);
+        assert_eq!(v["bridge_reason"], "BRIDGE_OFF");
+        assert_eq!(v["bridge_reason_text"], BRIDGE_HELD_MSG);
+    }
+
     /// A real BTC hold invoice the regtest bridge gave for a 3,000 sat XBT booking.
     const HOLD: &str = "lnbcrt30450n1p433tqepp5wv43mnz3gxgnkgx5ag8k3c3g4xxfjaefclw55dtpcz6244gvl9xqdqjfsezqurpd9jzqun4dccqza2xqzjcsp5lqdt2fhys956mr4syzwuh6l8le9k98x9ddyt29ws5v0sgl4hlvcs9qxpqysgqpkeuvggvtnek64t4np36wucp7vru7q56z2dt32xwagle57snnq456cgfndsjqr9ksamyw6as4w240tj3g8f4a2gnvgtzh4sujzraeegq8dth80";
     const HOLD_HASH: &str = "732b1dcc5141913b20d4ea0f68e228a98c997729c7dd4a3561c0b4aad50cf94c";
@@ -1180,13 +1200,8 @@ mod tests {
             lawyer_amount_sats: None,
             paid,
             forwarded: true,
-            forward_txid: None,
-            forward_error: None,
-            forward_attempts: None,
-            last_forward_attempt: None,
             created_at: now,
             paid_at: None,
-            forwarded_at: None,
             expires_at: now + chrono::Duration::minutes(expires_in_min),
             watch_status: None,
             expected_amount_sats: Some(3_000),

@@ -6,7 +6,31 @@
 //! organization's lists, and when the directory page loads. Users would report an organization
 //! that never appears to others.
 
+use futures::StreamExt;
 use nostr_sdk::prelude::*;
+
+/// nostr-sdk 0.44 answers Ok even when every relay refused the event; 0.33 answered an error,
+/// and every caller here treats a refusal as a failed send, so the refusal stays an error.
+pub fn sent(result: Result<Output<EventId>, nostr_sdk::client::Error>) -> Result<EventId, String> {
+    let out = result.map_err(|e| e.to_string())?;
+    if out.success.is_empty() {
+        let reasons: Vec<String> = out.failed.into_values().collect();
+        return Err(format!("event not published: {}", reasons.join("; ")));
+    }
+    Ok(out.val)
+}
+
+/// Every matching event from every relay, oldest first and not capped at the filter's limit, as
+/// nostr-sdk 0.33's `get_events_of` returned them (0.44's `fetch_events` caps and sorts newest first).
+pub async fn fetch_all(
+    client: &Client,
+    filter: Filter,
+    timeout: std::time::Duration,
+) -> Result<Vec<Event>, nostr_sdk::client::Error> {
+    let mut events: Vec<Event> = client.stream_events(filter, timeout).await?.collect().await;
+    events.sort_by(|a, b| (a.created_at, a.id).cmp(&(b.created_at, b.id)));
+    Ok(events)
+}
 
 /// The maintainer-signed "this is a genuine MoreInLaw organization" entry. Proprietary,
 /// addressable (30000-39999); see `webrtc/docs/nostr/nostr-nips-and-kinds.md`.
@@ -75,13 +99,13 @@ pub async fn publish_events(
     client.connect().await;
     let mut result = Ok(());
     for event in events {
-        if let Err(e) = client.send_event(event).await {
+        if let Err(e) = sent(client.send_event(&event).await) {
             tracing::error!(error = %e, "[HOST_ORG_DIRECTORY] failed to publish to relays");
             result = Err("Failed to publish to the registry relays.".to_string());
             break;
         }
     }
-    client.disconnect().await.ok();
+    client.disconnect().await;
     result
 }
 

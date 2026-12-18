@@ -1,5 +1,6 @@
 // The video call: everyone's camera tiles, the call buttons, and the lawyer's waiting list. On a phone
-// the tiles fill the screen two across with your own camera in a corner. This runs when the user joins a
+// the tiles fill the screen two across with your own camera in a corner. A client who paid is let in
+// without waiting, and the lawyer sees "has paid and is joining now". This runs when the user joins a
 // consultation. They would report "I can't see or hear the other person", "the buttons are missing" or
 // "my picture is frozen".
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -99,9 +100,9 @@ import {
 import { useCallTypes } from "../States/GlobalTypes";
 import type { PeerConnections } from "../States/GlobalStates";
 import { useTokenState } from "../States/AuthStates";
-import { PEER_CONFIG, PRESENCE_WS_URL } from "../../config/api";
+import { PEER_CONFIG, PRESENCE_WS_URL, ROOM_CHAT_TRANSPORT } from "../../config/api";
 import { describeIceServers, getIceConfig, isTurnProvisioned, primeIceServers } from "../Utils/iceServers";
-import api from "../Utils/apiClient";
+import api, { tokenForReconnect } from "../Utils/apiClient";
 import {
   startDiagSession,
   endDiagSession,
@@ -132,6 +133,8 @@ import { startDspCutMonitor } from "../Utils/dspCutMonitor";
 import { createAudioEventTracker, type AudioEventKind, type AudioEventData } from "./audioEventTracker";
 import { createAudioHealthReporter, type AudioHealthReporter } from "./audioHealthReporter";
 import { createConnectionReporter, type ConnSnapshot, type LinkReport } from "./connectionReporter";
+import { chatSnapshotFrom, createChatReporter } from "./chatReporter";
+import { convertToHex } from "../Utils/NostrUtilsGlobal";
 import { mediaFlowFromReport, videoPlaybackOf, type FlowBaseline, type MediaFlow } from "../Utils/mediaFlow";
 import VideoDiagPanel from "./VideoDiagPanel";
 import { useDiagPanelToggle } from "./videoDiagVisibility";
@@ -169,6 +172,7 @@ import { readStoredDevicePreference } from "../Utils/SessionDevicePreference";
 // Tile geometry lives in its own module so it can be asserted directly — it is pure
 // arithmetic whose mistakes look like a slightly odd layout rather than an error.
 import { STAGE_GUTTER_PX, TILE_GAP_PX, fitTileGrid } from "./tileGeometry";
+import { paidClientAlert, sessionEndedText } from "./lobbyCopy";
 
 interface VideoChatProps {
   displayName: string;
@@ -332,7 +336,12 @@ type LobbyState =
   | "unreachable"
   /** The presence socket rejected our credentials, rather than being unreachable.
    *  Distinct because "Retry" can never fix it — the user has to sign in again. */
-  | "unauthorized";
+  | "unauthorized"
+  /** Another client's paid consultation is in the room: refused, nobody to ask. */
+  | "private"
+  /** Our paid consultation, but the earlier call is still running: the server lets us in when
+   *  it ends. */
+  | "waiting-previous";
 
 type ConnectionQuality = "good" | "fair" | "poor" | "none";
 
@@ -3651,6 +3660,28 @@ const buildDspChainSafe = async (
         return;
       }
 
+      if (type === "private-session") {
+        clearKnockRetry();
+        clearJoiningTimeout();
+        setLobbyState("private");
+        intentionalCloseRef.current = true;
+        ws?.close();
+        return;
+      }
+
+      // The socket stays open: the server sends "admitted" on it once the earlier call ends.
+      if (type === "paid-wait") {
+        clearKnockRetry();
+        clearJoiningTimeout();
+        setLobbyState("waiting-previous");
+        return;
+      }
+
+      if (type === "paid-client-arriving" || type === "paid-client-waiting") {
+        if (role === "admin") showAlert(paidClientAlert(type, msg.displayName), "info");
+        return;
+      }
+
       // The server decides admission, not this page. A client hears this when it rejoins on a
       // new socket after its admission (or booking window) lapsed — back to the lobby to knock.
       // As admin it is only reachable by a lawyer opening someone else's room with
@@ -4010,12 +4041,25 @@ const buildDspChainSafe = async (
     // Opens (or re-opens, after a drop) the presence WebSocket. Reused on
     // reconnect so a mobile page-suspend / network flip recovers automatically
     // instead of leaving the client in a silent, un-knocked "joining" limbo.
+    // Renewing the token takes a request, and meanwhile socketRef still holds the closed socket,
+    // so the visibility handler would otherwise open a second one alongside the first.
+    let presenceConnecting = false;
     function connectPresence() {
-      // Token read here rather than closed over: this function is re-invoked by the
-      // reconnect timer, and access tokens live ~5 minutes, so a captured one is stale by
-      // the second attempt. Matches chatSocket.ts, which reads it per connect for the same
-      // reason.
-      const token = useTokenState.getState().accessToken ?? "";
+      if (presenceConnecting) return;
+      presenceConnecting = true;
+      // Renewed per connect, not closed over: an hour into a call the stored token has expired,
+      // and the upgrade is refused with no status the browser can read (Room 22, 2026-12-16).
+      // The catch matters: a rejection would leave presenceConnecting set and the room unreachable.
+      void tokenForReconnect()
+        .catch(() => useTokenState.getState().accessToken ?? "")
+        .then((token) => {
+          presenceConnecting = false;
+          if (cancelled || intentionalCloseRef.current) return;
+          openPresenceSocket(token);
+        });
+    }
+
+    function openPresenceSocket(token: string) {
       const ws = new WebSocket(
         `${PRESENCE_WS_URL}/ws/${room}?token=${encodeURIComponent(token)}`,
       );
@@ -4173,10 +4217,10 @@ const buildDspChainSafe = async (
       //
       // debug: 0 now matters for more than noise — peerjs logs its entire options bag, TURN
       // credential included, at debug >= 2. Don't raise it, even temporarily.
-      // Token read here, not closed over: createPeer is re-invoked on every rebuild and
-      // access tokens live ~5 minutes, so a captured one is stale by the second attempt --
-      // same reasoning as connectPresence above. The server swaps this out for the uuid
-      // segment before peerjs sees it, so a refreshed token never reads as ID_TAKEN.
+      // Token read here, not closed over: createPeer is re-invoked on every rebuild and a
+      // captured token goes stale; rebuildPeer renews it during the backoff. The server swaps
+      // this out for the uuid segment before peerjs sees it, so a refreshed token never reads
+      // as ID_TAKEN.
       const peer = new Peer(myPeerId, {
         ...PEER_CONFIG,
         token: useTokenState.getState().accessToken ?? "",
@@ -4427,6 +4471,9 @@ const buildDspChainSafe = async (
       // rebuild that *waited* on a dead credentials endpoint would turn a recoverable signaling
       // blip into a stalled reconnect.
       void primeIceServers().then(reconcileTurnProvisioning);
+      // Same for the sign-in: createPeer must stay synchronous and reads the stored token, so
+      // renew it now and the timer's createPeer() finds a live one instead of an expired one.
+      void tokenForReconnect();
       window.clearTimeout(peerRebuildTimerRef.current ?? undefined);
       peerRebuildTimerRef.current = window.setTimeout(() => {
         if (teardownRef.current) return;
@@ -5010,6 +5057,30 @@ const buildDspChainSafe = async (
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-once; everything is read through refs
   }, []);
 
+  // Chat report for the server log: how far each chat line got. Here rather than in Chat because
+  // this owns the socket and the roster; chat's own state is read from chatDiagnostics.
+  useEffect(() => {
+    if (ROOM_CHAT_TRANSPORT !== "mls") return;
+    const send = (json: string): boolean => {
+      const ws = socketRef.current;
+      if (!hasSentJoinRef.current || !ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(json);
+      return true;
+    };
+    const toHex = (npub: string): string => {
+      try {
+        return convertToHex(npub) ?? "";
+      } catch {
+        return "";
+      }
+    };
+    const reporter = createChatReporter(send, () =>
+      chatSnapshotFrom(useCallTypes.getState().participantNpubs, openPeerIdRef.current, toHex),
+    );
+    return () => reporter.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-once; everything is read through refs
+  }, []);
+
   useEffect(() => {
     audioReporterRef.current?.setContext({ sharingScreen: isSharingScreen, selfMuted: isMuted });
   }, [isSharingScreen, isMuted]);
@@ -5346,11 +5417,7 @@ const buildDspChainSafe = async (
         }}>
           <GavelIcon sx={{ fontSize: 56, color: "warning.light" }} />
           <Typography variant="h5" sx={{ color: "text.primary", fontWeight: 700, textAlign: "center" }}>
-            {/* Any unrecognised reason keeps the original wording, so a new server-side source
-                string degrades to the generic message rather than to nothing. */}
-            {sessionEndReason === "session-time-limit"
-              ? "Time's up — this session has reached its limit."
-              : "This session has been officially ended."}
+            {sessionEndedText(sessionEndReason)}
           </Typography>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
             <CircularProgress size={18} sx={{ color: "text.secondary" }} />

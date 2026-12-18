@@ -23,6 +23,7 @@ import { useNostrState } from './components/States/NostrStates.tsx'
 import RootThemeProvider from './components/Routes/RootThemeProvider.tsx'
 import { installMilBridgeListener } from './components/Auth/milBridge.ts'
 import { captureOrgHeaderChoice } from './components/Routes/embedChrome.ts'
+import { startTokenRenewal } from './components/Utils/tokenRenewal.ts'
 
 installGlobalErrorListeners()
 void loadDefaultRelays().then((list) => {
@@ -33,6 +34,7 @@ void loadDefaultRelays().then((list) => {
 // Drafter's in-app browser. See milBridge.ts.
 installMilBridgeListener()
 captureOrgHeaderChoice()
+startTokenRenewal()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

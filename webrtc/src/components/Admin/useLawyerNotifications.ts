@@ -53,9 +53,12 @@ const RELEVANT_NOTIF_TYPES = new Set([
   "referral_declined",
   "payment_received",
   "room_knock",
+  "room_paid_client",
   "calendar_event_removed",
   "calendar_write_paused",
   "calendar_conflict",
+  "payment_stray",
+  "payment_unmatched",
 ]);
 
 export interface LawyerNotification {
@@ -171,15 +174,31 @@ export function useLawyerNotifications() {
         if (n.read_at || !RELEVANT_NOTIF_TYPES.has(n.notif_type)) continue;
         const parsedBody = (() => {
           try {
-            return n.body ? (JSON.parse(n.body) as { amount_sats?: number; client_name?: string; start_time?: string; slot_id?: number }) : {};
+            return n.body ? (JSON.parse(n.body) as { amount_sats?: number; client_name?: string; start_time?: string; slot_id?: number; waiting?: boolean }) : {};
           } catch { return {}; }
         })();
         const bookingHref = (slotId: number | null | undefined) =>
           slotId != null ? `/admin/bookings/${slotId}` : "/admin/dashboard";
         // refund_confirmed is referenced by the refund id; the other refund notices by the booking.
         const refundSlot = n.notif_type === "refund_confirmed" ? parsedBody.slot_id : n.reference_id;
+        const sats = typeof parsedBody.amount_sats === "number" ? `${parsedBody.amount_sats.toLocaleString("en-US")} sats` : null;
         const [kind, title, detail, href]: [LawyerNotificationKind, string, string, string] =
-          n.notif_type === "calendar_event_removed"
+          // Sweep F10: money the payment watchers couldn't tie to a booking; the Gain log lists it.
+          n.notif_type === "payment_stray"
+            ? [
+                "refund",
+                "Payment to refund",
+                `A client's payment${sats ? ` of ${sats}` : ""} reached you but couldn't book a time. Refund it once they say where to send it.`,
+                "/admin/gain",
+              ]
+            : n.notif_type === "payment_unmatched"
+            ? [
+                "payment",
+                "Payment matched no booking",
+                `${sats ?? "A payment"} reached your on-chain address but matched no booking. Refund whoever asks about it.`,
+                "/admin/gain",
+              ]
+            : n.notif_type === "calendar_event_removed"
             // The booking is untouched; its page is where it can be cancelled if that was meant.
             ? [
                 "calendar",
@@ -232,6 +251,21 @@ export function useLawyerNotifications() {
                           `${parsedBody.client_name ?? "A client"} is waiting in your room.`,
                           "/admin/dashboard",
                         ]
+                    : n.notif_type === "room_paid_client"
+                      // The server lets a client who paid in by itself; this is the lawyer's only sign.
+                      ? parsedBody.waiting
+                        ? [
+                            "room",
+                            "Your client is waiting to join",
+                            `${parsedBody.client_name ?? "Your client"} paid for this consultation and joins when your current call ends.`,
+                            "/admin/dashboard",
+                          ]
+                        : [
+                            "room",
+                            "Your client is in your room",
+                            `${parsedBody.client_name ?? "Your client"} paid for this consultation and is in your room.`,
+                            "/admin/dashboard",
+                          ]
                     : n.notif_type === "refund_requested"
                       // The booking page holds the refund steps, with where the client asked for it.
                       ? [

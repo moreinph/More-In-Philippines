@@ -7117,6 +7117,7 @@ CREATE INDEX IF NOT EXISTS idx_refund_requests_chain_watch
 --   9104  XBTPay on-chain, settled     -> books; cancelling opens an on-chain refund
 --   9105  XBTPay, not seen yet         -> refused (400)
 --   9106  XBTPay Lightning, settled    -> books; cancelling opens a Lightning refund
+--   9107  XBTPay on-chain, seen at 0 confirmations, not paid -> refused (400, sweep X2/X3)
 -- ============================================================
 INSERT INTO public.btcpay_onchain_payments
        (id, lawyer_id, client_id, btcpay_invoice_id, address, txid,
@@ -7128,7 +7129,13 @@ VALUES
   (9105, 24, 27, 'fixture-xbtpay-9105', 'bcrt1q-fixture-xbtpay-address', NULL,
    NULL, NULL, NULL, FALSE, NULL, TRUE, now(), '2099-01-01T00:00:00Z'),
   (9106, 24, 27, 'fixture-xbtpay-9106', 'bcrt1q-fixture-xbtpay-address', 'fixture-payment-hash-9106',
-   795, 795, 0, TRUE, 'lightning', TRUE, now(), '2099-01-01T00:00:00Z')
+   795, 795, 0, TRUE, 'lightning', TRUE, now(), '2099-01-01T00:00:00Z'),
+  (9107, 24, 27, 'fixture-xbtpay-9107', 'bcrt1q-fixture-xbtpay-address', 'fixture-txid-9107',
+   796, 796, 0, FALSE, 'onchain', TRUE, now(), '2099-01-01T00:00:00Z'),
+  -- 9108: an XBTPay address of the payment-settings lawyer (2413), which db_api.json then
+  -- refuses as a static address (sweep F5).
+  (9108, 2413, 27, 'fixture-xbtpay-9108', 'bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080', NULL,
+   NULL, NULL, NULL, FALSE, NULL, TRUE, now(), '2099-01-01T00:00:00Z')
 ON CONFLICT (id) DO NOTHING;
 
 -- Mirror of db/migrations/137_screening_form_downloaded_at.sql. When a lawyer first saves an
@@ -7452,3 +7459,43 @@ CREATE TABLE IF NOT EXISTS public.calendar_written_events (
     updated_at     timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (target_id, booking_id)
 );
+
+-- Mirror of db/migrations/150_calendar_source_owner.sql. A connected calendar is owned by a user,
+-- not a lawyer profile, so a Host or paralegal can connect one too.
+ALTER TABLE public.calendar_sources DROP CONSTRAINT IF EXISTS calendar_sources_lawyer_id_fkey;
+ALTER TABLE public.calendar_sources DROP CONSTRAINT IF EXISTS calendar_sources_owner_fkey;
+ALTER TABLE public.calendar_sources ADD CONSTRAINT calendar_sources_owner_fkey
+    FOREIGN KEY (lawyer_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+-- Mirror of db/migrations/151_payment_watcher.sql. The XBTPay watcher's resolution column,
+-- unmatched static payments, and refunds a system opened (sweep F10).
+
+ALTER TABLE public.btcpay_onchain_payments ADD COLUMN IF NOT EXISTS resolution text;
+ALTER TABLE public.btcpay_onchain_payments DROP CONSTRAINT IF EXISTS btcpay_onchain_payments_resolution_check;
+ALTER TABLE public.btcpay_onchain_payments ADD CONSTRAINT btcpay_onchain_payments_resolution_check
+    CHECK (resolution IS NULL OR resolution IN ('booked', 'stray', 'dead'));
+CREATE INDEX IF NOT EXISTS ix_btcpay_onchain_payments_xbtpay_open
+    ON public.btcpay_onchain_payments (created_at)
+    WHERE resolution IS NULL AND watch_status IS NULL AND bolt12_invoice IS NULL
+      AND bridge_status IS NULL;
+
+CREATE TABLE IF NOT EXISTS public.unmatched_payments (
+    id          bigserial PRIMARY KEY,
+    lawyer_id   integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    address     text    NOT NULL,
+    txid        text    NOT NULL,
+    vout        integer NOT NULL,
+    amount_sats bigint  NOT NULL,
+    height      integer,
+    seen_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (txid, vout)
+);
+CREATE INDEX IF NOT EXISTS ix_unmatched_payments_lawyer ON public.unmatched_payments (lawyer_id, seen_at DESC);
+
+ALTER TABLE public.refund_requests DROP CONSTRAINT IF EXISTS rr_cancelled_by_check;
+ALTER TABLE public.refund_requests ADD CONSTRAINT rr_cancelled_by_check
+    CHECK (cancelled_by IN ('client', 'lawyer', 'system'));
+
+-- Sweep wording round: a hold the sweeper cancelled because it ran out unpaid. The client's
+-- booking card says "Expired · not paid" for it instead of "Cancelled".
+ALTER TABLE public.lawyer_time_slots ADD COLUMN IF NOT EXISTS lapsed_at timestamptz;

@@ -1,5 +1,5 @@
 /**
- * The desktop "Pro Bono Code / Payment Mode in Bitcoin" step: radio cards like the Bitcoin
+ * The desktop "Pro Bono Code / Pay in Bitcoin (XBT)" step: radio cards like the Bitcoin
  * method step after it, where a click selects and Continue advances. A card starts selected
  * only when it is the one route the client can take, so pro bono is never picked for them.
  * Continue stays on screen, greyed out until something is chosen, and Bitcoin is greyed out
@@ -41,7 +41,7 @@ jest.mock("../../components/Client/Calendar/paymentsGate", () => ({
 }));
 
 const proBono = () => screen.findByRole("radio", { name: /Pro Bono Code/i });
-const bitcoin = () => screen.findByRole("radio", { name: /Payment Mode in Bitcoin/i });
+const bitcoin = () => screen.findByRole("radio", { name: /Pay in Bitcoin \(XBT\)/i });
 const continueButton = () => screen.queryByRole("button", { name: "Continue" });
 
 function loggedIn(yes: boolean) {
@@ -104,7 +104,7 @@ describe("payment choice step", () => {
     // Outside the greyed-out card, so it isn't faded with it.
     expect((await bitcoin()).closest("label")).not.toContainElement(warning);
     expect(warning.closest('[role="status"]')).not.toBeNull();
-    expect(screen.getByText("Payment Mode in Bitcoin")).toHaveStyle({ textDecoration: "line-through" });
+    expect(screen.getByText("Pay in Bitcoin (XBT)")).toHaveStyle({ textDecoration: "line-through" });
     expect(screen.getByText("Self-hosted, no middleman")).toHaveStyle({ textDecoration: "line-through" });
     fireEvent.click(await bitcoin());
     expect(await bitcoin()).not.toBeChecked();
@@ -118,7 +118,7 @@ describe("payment choice step", () => {
     );
     renderModal({ lawyerBadged: true });
     await waitFor(() => expect(mockPaywallFetch).toHaveBeenCalledWith("/onchain-options/7"));
-    expect(screen.getByRole("radio", { name: /Payment Mode in Bitcoin/i })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Pay in Bitcoin \(XBT\)/i })).toBeEnabled();
   });
 
   it("disables pro bono when logged out and preselects Bitcoin", async () => {
@@ -129,7 +129,15 @@ describe("payment choice step", () => {
     // Greyed out but not crossed out: logging in makes it available.
     expect(screen.getByText("Pro Bono Code")).not.toHaveStyle({ textDecoration: "line-through" });
     expect(await bitcoin()).toBeChecked();
-    expect(screen.getByText("Payment Mode in Bitcoin")).not.toHaveStyle({ textDecoration: "line-through" });
+    expect(screen.getByText("Pay in Bitcoin (XBT)")).not.toHaveStyle({ textDecoration: "line-through" });
     expect(continueButton()).toBeInTheDocument();
   });
+});
+
+// Sweep C1: the cover card no longer promises a hosted BTCPay checkout.
+it("describes paying in Bitcoin without a hosted checkout", async () => {
+  renderModal({ lawyerBadged: true });
+  await bitcoin();
+  expect(screen.getByText("Straight to the lawyer: Lightning offer, XBTPay or their own XBT address.")).toBeInTheDocument();
+  expect(screen.queryByText(/BTC Pay Server|hosted checkout/)).not.toBeInTheDocument();
 });

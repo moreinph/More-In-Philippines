@@ -136,6 +136,7 @@ import { fetchEncryptedBlob, uploadAttachmentBlob } from "../../components/Utils
 import { showAlert } from "../../components/Utils/AlertContext";
 import { fetchDmRelays } from "../../components/Utils/NostrUtilsGlobal";
 import { forgetChatLine, getChatLineDiag } from "../../components/Utils/chatDiagnostics";
+import { __setServerClockOffsetForTest } from "../../components/Utils/serverClock";
 import type {
 	GroupListenerHandlers,
 	UnroutedMessageHandler,
@@ -829,6 +830,26 @@ test("send before the group is ready queues, then flushes on ready", async () =>
 	// 4th arg is the real send-time captured in send(), not a fixed value.
 	expect(session.createMessage).toHaveBeenCalledWith("group-1", "queued", "[]", expect.any(Number));
 	expect(sendGroupMessage).toHaveBeenCalled();
+});
+
+test("a message is stamped with the server's time when this device's clock is 2 h slow", async () => {
+	__setServerClockOffsetForTest(2 * 60 * 60_000);
+	const session = makeSession("aaa");
+	(createEngine as jest.Mock).mockResolvedValue(session);
+	(fetchPeerKeyPackage as jest.Mock).mockResolvedValue(null);
+	const socket = new MlsChatSocket("npubPEER", makeHandlers());
+	await flush();
+	session.getGroups.mockResolvedValue([
+		{ mlsGroupId: "group-1", nostrGroupId: "ng1", name: "x", memberPubkeys: ["aaa", "hexPEER"] },
+	]);
+	welcomeHandlers?.onGroupJoined?.({ mlsGroupId: "group-1" });
+	await flush();
+
+	socket.send("on time");
+	await flush();
+
+	const stamped = session.createMessage.mock.calls.at(-1)?.[3] as number;
+	expect(Math.abs(stamped - Math.floor((Date.now() + 2 * 60 * 60_000) / 1000))).toBeLessThanOrEqual(1);
 });
 
 test("onPublished reports each send's own relay outcome, and a supplied sentAtSecs is used as-is", async () => {
@@ -2335,6 +2356,44 @@ test("room line ignores a replayed welcome from an earlier session instead of jo
 
 	expect(registerGroupListener).not.toHaveBeenCalledWith("4d382d27", expect.any(Object));
 	expect(handlers.onOpen).not.toHaveBeenCalled();
+	jest.useRealTimers();
+});
+
+// Prod, 2026-12-16: one device's clock 5 minutes off and every invitation looked stale to the other.
+test("room line joins a welcome sent just now when this device's clock runs 5 minutes fast", async () => {
+	jest.useFakeTimers();
+	jest.setSystemTime(FIXED_NOW_MS);
+	__setServerClockOffsetForTest(-300_000);
+	const session = makeSession("zzz");
+	(createEngine as jest.Mock).mockResolvedValue(session);
+	const handlers = makeHandlers();
+	new MlsChatSocket("npubPEER", handlers, { resumeExisting: false }); // room line
+	await jest.advanceTimersByTimeAsync(0);
+
+	await deliverRoomWelcome(session, "7032ec53", "zzz", nowSec() - 300);
+
+	expect(registerGroupListener).toHaveBeenCalledWith("7032ec53", expect.any(Object));
+	jest.useRealTimers();
+});
+
+test("room line uses the peer's key package made just now when this device's clock runs 5 minutes fast", async () => {
+	jest.useFakeTimers();
+	jest.setSystemTime(FIXED_NOW_MS);
+	__setServerClockOffsetForTest(-300_000);
+	(createEngine as jest.Mock).mockResolvedValue(makeSession("aaa")); // initiator
+	let calls = 0;
+	(fetchPeerKeyPackage as jest.Mock).mockImplementation(async () => {
+		calls++;
+		return staleKp(300);
+	});
+	const handlers = makeHandlers();
+	new MlsChatSocket("npubPEER", handlers, { resumeExisting: false }); // room line
+
+	await jest.advanceTimersByTimeAsync(0);
+	await Promise.resolve();
+
+	expect(calls).toBe(1);
+	expect(getChatLineDiag("hexPEER")?.peerKeyPackageStale ?? false).toBe(false);
 	jest.useRealTimers();
 });
 

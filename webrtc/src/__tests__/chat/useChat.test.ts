@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 
 import { useChat } from '../../hooks/useChat';
+import { __setServerClockOffsetForTest } from '../../components/Utils/serverClock';
 import { isChatOpenWith } from '../../components/Chat/openChats';
 import { ChatSocket } from '../../components/Utils/chatSocket';
 import type { ChatSocketHandlers, ChatMessage } from '../../components/Utils/chatSocket';
@@ -900,6 +901,18 @@ describe('useChat — MLS per-message outcomes', () => {
     act(() => opts.onPublished?.(true));
     expect(result.current.messages[0].status).toBe('sent');
     expect(result.current.hasUnsent).toBe(false);
+  });
+
+  it("the bubble and the send carry the server's time when this device's clock is 2 h slow", () => {
+    const twoHoursMs = 2 * 60 * 60_000;
+    __setServerClockOffsetForTest(twoHoursMs);
+    const { result } = renderHook(() => useChat('npub1peer', null));
+    act(() => {
+      result.current.sendMessage('on time');
+    });
+    const serverMs = Date.now() + twoHoursMs;
+    expect(Math.abs(Date.parse(result.current.messages[0].created_at) - serverMs)).toBeLessThan(1_000);
+    expect(Math.abs((lastSendOpts().sentAtSecs ?? 0) - Math.floor(serverMs / 1000))).toBeLessThanOrEqual(1);
   });
 
   it('not published means "failed" -- for that message only', () => {

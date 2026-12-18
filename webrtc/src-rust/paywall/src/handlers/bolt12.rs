@@ -257,6 +257,8 @@ pub async fn generate_bolt12_payment(
             }));
         }
     };
+    let hold = crate::services::onchain_watcher::offer_hold_until(expires_at);
+    crate::services::onchain_watcher::hold_until(&db.pool, slot_id, client_id, hold).await;
 
     HttpResponse::Ok().json(json!({
         "id": id,
@@ -567,13 +569,8 @@ mod tests {
             lawyer_amount_sats: if paid { Some(50_000) } else { None },
             paid,
             forwarded: true,
-            forward_txid: None,
-            forward_error: None,
-            forward_attempts: None,
-            last_forward_attempt: None,
             created_at: now,
             paid_at: if paid { Some(now) } else { None },
-            forwarded_at: None,
             expires_at,
             watch_status: None,
             expected_amount_sats: Some(50_000),

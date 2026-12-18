@@ -43,14 +43,28 @@ const mockAssignTask = jest.fn();
 const mockUpdateAdminCalendarEvent = jest.fn();
 const mockDeleteAdminCalendarEvent = jest.fn();
 const mockUpdateTaskStatus = jest.fn();
+const mockFetchExternalBlocks = jest.fn();
 jest.mock("../../components/Admin/Calendar/adminCalendarApi", () => ({
   __esModule: true,
+  fetchExternalBlocks: (...args: unknown[]) => mockFetchExternalBlocks(...args) ?? Promise.resolve([]),
   fetchAdminCalendarEvents: (...args: unknown[]) => mockFetchAdminCalendarEvents(...args),
   createOwnEvent: (...args: unknown[]) => mockCreateOwnEvent(...args),
   assignTask: (...args: unknown[]) => mockAssignTask(...args),
   updateAdminCalendarEvent: (...args: unknown[]) => mockUpdateAdminCalendarEvent(...args),
   deleteAdminCalendarEvent: (...args: unknown[]) => mockDeleteAdminCalendarEvent(...args),
   updateTaskStatus: (...args: unknown[]) => mockUpdateTaskStatus(...args),
+}));
+
+// The dialog's own behaviour is tested with it; here only that My Calendar opens it with the
+// staff wording and redraws when it reports a change.
+jest.mock("../../components/Admin/Calendar/ConnectedCalendarsDialog", () => ({
+  __esModule: true,
+  default: ({ open, audience, onChange }: { open: boolean; audience?: string; onChange: () => void }) =>
+    open ? (
+      <div data-testid="calendars-dialog" data-audience={audience}>
+        <button onClick={onChange}>a calendar synced</button>
+      </div>
+    ) : null,
 }));
 
 const mockFetchParalegalResources = jest.fn();
@@ -627,5 +641,53 @@ describe("AdminCalendar — event colours", () => {
 
     await waitFor(() => expect(props().events ?? []).toHaveLength(1));
     expect(props().events?.[0].chipColor).toBeUndefined();
+  });
+});
+
+describe("AdminCalendar — connected calendars", () => {
+  const block = { id: -4, start_time: "2026-04-15T09:00:00Z", end_time: "2026-04-15T10:00:00Z", title: null };
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-04-15T12:00:00Z"), advanceTimers: true });
+    activeRole = "super_admin";
+    currentUserId = 1;
+    mockFetchAdminCalendarEvents.mockResolvedValue([]);
+    mockFetchExternalBlocks.mockReset();
+    mockFetchExternalBlocks.mockResolvedValue([block]);
+    mockFetchParalegalResources.mockResolvedValue([]);
+    mockFetchLawyerResources.mockResolvedValue([]);
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("shows times from the user's own calendar in My Calendar, read-only", async () => {
+    render(<AdminCalendar />);
+
+    await waitFor(() => expect(props().events ?? []).toHaveLength(1));
+    const [shown] = props().events ?? [];
+    expect(shown.title).toBe("Busy");
+    expect(shown.editable).toBe(false);
+    const legend = screen.getByRole("list", { name: "Legend" });
+    expect(within(legend).getByText("Connected calendar")).toBeInTheDocument();
+  });
+
+  it("opens the Connected calendars window with the staff wording, and reads again when it reports a change", async () => {
+    render(<AdminCalendar />);
+    await waitFor(() => expect(mockFetchExternalBlocks).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Connected calendars" }));
+    expect(screen.getByTestId("calendars-dialog")).toHaveAttribute("data-audience", "staff");
+
+    fireEvent.click(screen.getByText("a calendar synced"));
+    await waitFor(() => expect(mockFetchExternalBlocks).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers it on My Calendar only", async () => {
+    render(<AdminCalendar />);
+    expect(screen.getByRole("button", { name: "Connected calendars" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Paralegal"));
+    expect(screen.queryByRole("button", { name: "Connected calendars" })).not.toBeInTheDocument();
   });
 });

@@ -129,13 +129,6 @@ AWS_REGION=ap-southeast-1
 ORT_DYLIB_PATH=<path to libonnxruntime.so, see `python3 -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi'))"`>
 SCREENING_MODEL_DIR=<repo-root>/webrtc/src-rust/models/gemma4-e2b-onnx-q4
 
-# Paywall (see webrtc/docs/payments/ for current status — out of scope for this pass)
-# BTCPAY_URL=http://<machine-ip>
-# BTCPAY_API_KEY=<ask team>
-# BTCPAY_STORE_ID=<ask team>
-# PLATFORM_WALLET=regtest@<machine-ip>
-# PLATFORM_FEE_PERCENTAGE=10
-
 # Server
 USE_HTTPS=true
 EOF

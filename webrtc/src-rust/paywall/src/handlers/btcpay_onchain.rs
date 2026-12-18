@@ -12,13 +12,13 @@ use crate::database::Database;
 use crate::encrypt;
 use crate::services::btcpay::{
     create_btcpay_onchain_payment, get_btcpay_onchain_payment, update_btcpay_onchain_received,
-    BtcPayClient, BtcPayOnchainPayment, StoreAsset,
+    BtcPayClient, BtcPayOnchainPayment, OnchainStatus, StoreAsset,
 };
 use crate::services::electrum;
 use crate::services::onchain_watcher::{self, CreateRequestError, NewRequest, OnchainSettings};
 
-/// How long a static-address request stays payable. Matches the on-chain slot hold
-/// reserve_slot takes, so the request and the hold lapse together.
+/// How long a static-address request stays payable. The slot is held as long (hold_until), so
+/// the request and the hold lapse together.
 const STATIC_REQUEST_HOURS: i64 = 24;
 
 /// Sats as a BIP21 BTC amount, exactly ("49999" -> "0.00049999"). Integer arithmetic, so a
@@ -151,13 +151,15 @@ async fn generate_static_payment(
         .await;
         match existing {
             Ok(Some(r)) => {
+                let expires_at = r.get("expires_at");
+                onchain_watcher::hold_until(&db.pool, Some(slot_id), client_id, expires_at).await;
                 return static_payment_response(
                     r.get("id"),
                     &address,
                     r.get("expected_amount_sats"),
                     fee_sats,
-                    r.get("expires_at"),
-                )
+                    expires_at,
+                );
             }
             Ok(None) => {}
             Err(e) => {
@@ -211,7 +213,10 @@ async fn generate_static_payment(
     .await;
 
     match created {
-        Ok(c) => static_payment_response(c.id, &address, c.amount_sats, fee_sats, expires_at),
+        Ok(c) => {
+            onchain_watcher::hold_until(&db.pool, slot_id, client_id, expires_at).await;
+            static_payment_response(c.id, &address, c.amount_sats, fee_sats, expires_at)
+        }
         Err(CreateRequestError::NoAmountAvailable) => static_error(
             StatusCode::BAD_REQUEST,
             "ONCHAIN_AMOUNT_UNAVAILABLE",
@@ -317,8 +322,6 @@ async fn check_static_payment(db: &Database, payment: &BtcPayOnchainPayment) -> 
         "message": message,
         "expires_at": payment.expires_at,
         "expired": expired,
-        "forward_error": null,
-        "forward_txid": null,
     }))
 }
 
@@ -433,6 +436,44 @@ pub(crate) fn choose_method(
         Some("bolt12") => Ok(OnchainMethod::Bolt12),
         Some("bridge") => Ok(OnchainMethod::Bridge),
         Some(_) => Err(()),
+    }
+}
+
+fn short_payment_json(
+    payment: &BtcPayOnchainPayment,
+    status: &OnchainStatus,
+    received: i64,
+    expired: bool,
+) -> Value {
+    let expired = expired || matches!(status.invoice_status.as_str(), "Expired" | "Invalid");
+    let due = status.due_sats.unwrap_or(0);
+    let uri = (!expired && due > 0).then(|| bip21(&payment.address, due));
+    json!({
+        "payment_id": payment.id,
+        "address": payment.address,
+        "amount_received_sats": received,
+        "amount_due_sats": due,
+        "paid": false,
+        "txid": null,
+        "paid_via": status.paid_via,
+        "status": if expired { "expired" } else { "underpaid" },
+        "bip21": uri,
+        "qr_svg": uri.as_deref().map(qr_svg),
+        "expires_at": payment.expires_at,
+        "expired": expired,
+    })
+}
+
+/// The screen's status once the fee has arrived. XBTPay's own invoice status is left out:
+/// it can call the invoice expired while still waiting on the network fee it added (F12).
+/// Only the booking's own expiry makes a payment late.
+fn covered_payment_status(is_settled: bool, expired: bool) -> &'static str {
+    if expired {
+        "expired"
+    } else if is_settled {
+        "paid"
+    } else {
+        "confirming"
     }
 }
 
@@ -652,7 +693,7 @@ pub async fn generate_onchain_payment(
     if method == OnchainMethod::Bridge {
         if !config.bridge_enabled {
             return HttpResponse::Conflict().json(json!({
-                "error": "Paying through a lawyer's bridge isn't available on this server.",
+                "error": crate::handlers::bridge::BRIDGE_HELD_MSG,
                 "code": "BRIDGE_OFF",
                 "details": null
             }));
@@ -731,6 +772,36 @@ pub async fn generate_onchain_payment(
         }
     };
 
+    // Sweep F5: a store on the same wallet as the static route can hand out the static address,
+    // and one payment would then count for both. Refuse that invoice; the client picks another way.
+    if let Some(addr) = address.as_deref().filter(|a| !a.is_empty()) {
+        match crate::services::onchain_watcher::address_used_by_static_route(
+            &db.pool,
+            lawyer_id as i32,
+            addr,
+        )
+        .await
+        {
+            Ok(false) => {}
+            Ok(true) => {
+                tracing::warn!(
+                    lawyer_id,
+                    invoice = %btcpay_invoice_id,
+                    "XBTPay gave the static route's address; the store shares the static wallet"
+                );
+                return HttpResponse::Conflict().json(json!({
+                    "error": XBTPAY_SHARES_STATIC_WALLET_MSG,
+                    "code": "XBTPAY_SHARES_STATIC_WALLET"
+                }));
+            }
+            Err(e) => {
+                tracing::error!(error = %e, lawyer_id, "static address check failed");
+                return HttpResponse::InternalServerError()
+                    .json(json!({"error": "Database error", "code": "DB_ERROR"}));
+            }
+        }
+    }
+
     let expires_at = chrono::Utc::now() + chrono::Duration::hours(24);
 
     let payment_id = match create_btcpay_onchain_payment(
@@ -740,6 +811,7 @@ pub async fn generate_onchain_payment(
         btcpay_invoice_id.clone(),
         address.clone().unwrap_or_default(),
         expires_at,
+        slot_id,
     )
     .await
     {
@@ -752,6 +824,7 @@ pub async fn generate_onchain_payment(
             }));
         }
     };
+    crate::services::onchain_watcher::hold_until(&db.pool, slot_id, client_id, expires_at).await;
 
     // The client renders this straight into the modal. It was never sent — the response
     // carried no `qr_svg` at all — so `paymentData.qr_svg` was always undefined and the
@@ -855,7 +928,13 @@ pub async fn check_onchain_payment(
         .await
     {
         Ok(status) => {
-            // If we have a payment, update DB and calculate fees
+            // A part payment books nothing and writes no txid: the txid is what lets
+            // add_booked_slot book. The client is asked for the rest at the same address.
+            if let (Some(received), false) = (status.amount_sats, status.covered) {
+                return HttpResponse::Ok()
+                    .json(short_payment_json(&payment, &status, received, expired));
+            }
+
             if let (Some(txid), Some(amount_sats)) = (&status.txid, status.amount_sats) {
                 let platform_fee = 0i64;
                 let lawyer_amount = amount_sats;
@@ -940,13 +1019,7 @@ pub async fn check_onchain_payment(
                     }
                 }
 
-                // An on-chain transaction in hand is at least confirming. Lightning has no such
-                // phase: a payment there is either settled or not yet made.
-                let payment_status = match store_status(&status.invoice_status, is_settled, expired)
-                {
-                    "waiting" if status.paid_via == Some("onchain") => "confirming",
-                    other => other,
-                };
+                let payment_status = covered_payment_status(is_settled, expired);
 
                 return HttpResponse::Ok().json(json!({
                     "payment_id": payment.id,
@@ -957,12 +1030,14 @@ pub async fn check_onchain_payment(
                     "paid": is_settled && !expired,
                     "txid": txid,
                     "paid_via": status.paid_via,
+                    // Sweep F13: every transaction of a fee paid in more than one go.
+                    "references": status.references.iter()
+                        .map(|(txid, sats)| json!({"txid": txid, "amount_sats": sats}))
+                        .collect::<Vec<_>>(),
                     "status": payment_status,
                     "message": if is_settled { "Payment confirmed!" } else { "Transaction detected, confirming..." },
                     "expires_at": payment.expires_at,
-                    "expired": expired || status.invoice_status == "Expired",
-                    "forward_error": payment.forward_error,
-                    "forward_txid": payment.forward_txid,
+                    "expired": expired,
                 }));
             }
 
@@ -986,8 +1061,6 @@ pub async fn check_onchain_payment(
                 },
                 "expires_at": payment.expires_at,
                 "expired": expired,
-                "forward_error": payment.forward_error,
-                "forward_txid": payment.forward_txid,
             }))
         }
         Err(e) => {
@@ -998,6 +1071,10 @@ pub async fn check_onchain_payment(
         }
     }
 }
+
+/// What the client sees when the lawyer's XBTPay handed out the static route's address (F5).
+const XBTPAY_SHARES_STATIC_WALLET_MSG: &str =
+    "This lawyer's XBTPay can't take this payment right now. Choose another way to pay.";
 
 #[get("/user-onchain-payments")]
 pub async fn get_user_onchain_payments(
@@ -1032,9 +1109,7 @@ pub async fn get_user_onchain_payments(
         SELECT id, lawyer_id, client_id,
                COALESCE(btcpay_invoice_id, '') AS btcpay_invoice_id, address, txid,
                amount_received_sats, platform_fee_sats, lawyer_amount_sats,
-               paid, forwarded, forward_txid, forward_error,
-               forward_attempts, last_forward_attempt,
-               created_at, paid_at, forwarded_at, expires_at, watch_status
+               paid, forwarded, created_at, paid_at, expires_at, watch_status
         FROM btcpay_onchain_payments
         WHERE lawyer_id = $1 AND client_id = $2
         ORDER BY created_at DESC
@@ -1083,8 +1158,6 @@ pub async fn get_user_onchain_payments(
                         "lawyer_amount_sats": p.lawyer_amount_sats,
                         "paid": p.paid,
                         "txid": p.txid,
-                        "forward_txid": p.forward_txid,
-                        "forward_error": p.forward_error,
                         "status": status,
                         "expired": expired,
                         "expires_at": p.expires_at,
@@ -1195,12 +1268,48 @@ pub(crate) fn history_rail(
     paid_via: Option<&str>,
     bridge_status: Option<&str>,
     bolt12: bool,
+    watched: bool,
 ) -> &'static str {
     match (paid_via, bridge_status) {
         (Some("bridge"), _) | (_, Some(_)) => "bridge",
         (Some("lightning"), _) => "bolt12",
         _ if bolt12 => "bolt12",
+        // A row our own watcher follows is the lawyer's static address, not XBTPay (sweep C2).
+        _ if watched => "static",
         _ => "onchain",
+    }
+}
+
+/// A history row's status (sweep C2): a refund, once opened, says so; a refunded payment no
+/// longer reads Paid. `pending`: money has arrived but not yet counted as paid.
+pub(crate) fn history_status(paid: bool, refund_status: Option<&str>) -> &'static str {
+    match refund_status {
+        Some("settled") => "refunded",
+        Some(s) if s != "cancelled" => "refund_owed",
+        _ if paid => "paid",
+        _ => "pending",
+    }
+}
+
+/// `GET /lawyer-payments` — the CALLING LAWYER's latest payments that reached them (sweep F11).
+///
+/// The Gain tab used `/user-onchain-payments`, which is scoped to the caller as the CLIENT, and
+/// called it without a token, so a paid lawyer always read "No payments yet." Scoped to
+/// `claims.user_id` with no client-supplied id, like `/client-payments`.
+#[get("/lawyer-payments")]
+pub async fn get_lawyer_payments(req: HttpRequest, db: web::Data<Database>) -> impl Responder {
+    let claims = match crate::auth::check_auth_bearer(&req) {
+        Ok(c) => c,
+        Err(e) => return e.error_response(),
+    };
+    let lawyer_id = claims.user_id;
+    match crate::services::lawyer_payments::received_payments(&db.pool, lawyer_id, 5).await {
+        Ok(rows) => HttpResponse::Ok().json(rows),
+        Err(e) => {
+            tracing::error!(error = ?e, lawyer_id, "lawyer payment log read failed");
+            HttpResponse::InternalServerError()
+                .json(json!({"error": "Failed to load payment history"}))
+        }
     }
 }
 
@@ -1235,25 +1344,32 @@ pub async fn get_client_payments(req: HttpRequest, db: web::Data<Database>) -> i
         r#"
         SELECT p.*, u.npub AS lawyer_npub
         FROM (
-            SELECT 'onchain' AS rail, id, lawyer_id,
+            SELECT 'onchain' AS rail, o.id, o.lawyer_id,
                    -- A bridge row's amount_received_sats is the lawyer's XBT; the client paid
                    -- the BTC hold amount, rounded up as the Pay screen shows it.
-                   CASE WHEN bridge_status IS NOT NULL
-                        THEN (COALESCE(bridge_incoming_msat, 0) + 999) / 1000
-                   -- An unpaid row has no amount received yet: a static request shows the
-                   -- amount it asked for, and anything else 0 rather than failing the read.
-                        ELSE COALESCE(amount_received_sats, expected_amount_sats, 0)
+                   CASE WHEN o.bridge_status IS NOT NULL
+                        THEN (COALESCE(o.bridge_incoming_msat, 0) + 999) / 1000
+                        ELSE COALESCE(o.amount_received_sats, 0)
                    END AS amount_sats,
-                   paid, created_at, paid_at, paid_via, bridge_status,
-                   bolt12_invoice IS NOT NULL AS is_bolt12
-            FROM btcpay_onchain_payments
-            WHERE client_id = $1
+                   o.paid, o.created_at, o.paid_at, o.paid_via, o.bridge_status,
+                   o.bolt12_invoice IS NOT NULL AS is_bolt12,
+                   o.watch_status IS NOT NULL AS is_static,
+                   (SELECT rr.status FROM refund_requests rr
+                     WHERE rr.source_onchain_payment_id = o.id AND rr.status <> 'cancelled'
+                     ORDER BY rr.created_at DESC LIMIT 1)::text AS refund_status
+            FROM btcpay_onchain_payments o
+            -- Sweep C2: attempts nothing reached are left out of the client's history.
+            WHERE o.client_id = $1 AND (o.paid OR COALESCE(o.amount_received_sats, 0) > 0
+                                        OR o.bridge_status = 'funded')
             UNION ALL
-            SELECT 'lightning' AS rail, id, lawyer_id,
-                   total_amount_sats::bigint AS amount_sats, paid, created_at, paid_at,
-                   NULL::text, NULL::text, FALSE
-            FROM invoices
-            WHERE client_id = $1
+            SELECT 'lightning' AS rail, i.id, i.lawyer_id,
+                   i.total_amount_sats::bigint AS amount_sats, i.paid, i.created_at, i.paid_at,
+                   NULL::text, NULL::text, FALSE, FALSE,
+                   (SELECT rr.status FROM refund_requests rr
+                     WHERE rr.source_invoice_id = i.id AND rr.status <> 'cancelled'
+                     ORDER BY rr.created_at DESC LIMIT 1)::text
+            FROM invoices i
+            WHERE i.client_id = $1 AND i.paid
         ) p
         LEFT JOIN users u ON u.id = p.lawyer_id
         ORDER BY p.created_at DESC
@@ -1276,17 +1392,19 @@ pub async fn get_client_payments(req: HttpRequest, db: web::Data<Database>) -> i
                             r.get::<Option<&str>, _>("paid_via"),
                             r.get::<Option<&str>, _>("bridge_status"),
                             r.get::<bool, _>("is_bolt12"),
+                            r.get::<bool, _>("is_static"),
                         )
                     } else {
                         table
                     };
+                    let status = history_status(paid, r.get::<Option<&str>, _>("refund_status"));
                     json!({
                         "id": format!("{}-{}", table, r.get::<i32, _>("id")),
                         "rail": rail,
                         "lawyer_id": r.get::<i32, _>("lawyer_id"),
                         "lawyer_npub": r.get::<Option<String>, _>("lawyer_npub"),
                         "amount_sats": r.get::<i64, _>("amount_sats"),
-                        "status": if paid { "paid" } else { "unpaid" },
+                        "status": status,
                         "created_at": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
                         "paid_at": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("paid_at"),
                     })
@@ -1308,13 +1426,32 @@ mod tests {
 
     #[test]
     fn history_rail_names_each_route() {
-        assert_eq!(history_rail(Some("bridge"), Some("paid"), false), "bridge");
+        assert_eq!(
+            history_rail(Some("bridge"), Some("paid"), false, false),
+            "bridge"
+        );
         // Unpaid rows have no paid_via yet: a bridge quote has its status, a BOLT12 row its invoice.
-        assert_eq!(history_rail(None, Some("quoted"), false), "bridge");
-        assert_eq!(history_rail(None, None, true), "bolt12");
-        assert_eq!(history_rail(Some("lightning"), None, true), "bolt12");
-        assert_eq!(history_rail(Some("onchain"), None, false), "onchain");
-        assert_eq!(history_rail(None, None, false), "onchain");
+        assert_eq!(history_rail(None, Some("quoted"), false, false), "bridge");
+        assert_eq!(history_rail(None, None, true, false), "bolt12");
+        assert_eq!(history_rail(Some("lightning"), None, true, false), "bolt12");
+        assert_eq!(history_rail(Some("onchain"), None, false, false), "onchain");
+        assert_eq!(history_rail(None, None, false, false), "onchain");
+        // Sweep C2: the lawyer's own address is named apart from XBTPay.
+        assert_eq!(history_rail(Some("onchain"), None, false, true), "static");
+    }
+
+    // Sweep C2: a refunded payment no longer reads Paid.
+    #[test]
+    fn history_status_follows_the_refund() {
+        assert_eq!(history_status(true, None), "paid");
+        assert_eq!(history_status(false, None), "pending");
+        assert_eq!(history_status(true, Some("settled")), "refunded");
+        assert_eq!(
+            history_status(true, Some("needs_client_destination")),
+            "refund_owed"
+        );
+        assert_eq!(history_status(false, Some("pending")), "refund_owed");
+        assert_eq!(history_status(true, Some("cancelled")), "paid");
     }
 
     #[test]
@@ -1401,5 +1538,82 @@ mod xbtpay_choice_tests {
         assert_eq!(onchain_options(true, false, true, true), (false, true));
         assert_eq!(onchain_options(true, true, false, true), (true, false));
         assert_eq!(onchain_options(true, true, true, false), (true, false));
+    }
+
+    fn store_row() -> BtcPayOnchainPayment {
+        let now = chrono::Utc::now();
+        BtcPayOnchainPayment {
+            id: 5,
+            lawyer_id: 7,
+            client_id: Some(9),
+            btcpay_invoice_id: "inv".into(),
+            address: "xbt1qaddress".into(),
+            txid: None,
+            amount_received_sats: None,
+            platform_fee_sats: None,
+            lawyer_amount_sats: None,
+            paid: false,
+            forwarded: true,
+            created_at: now,
+            paid_at: None,
+            expires_at: now + chrono::Duration::minutes(30),
+            watch_status: None,
+            expected_amount_sats: None,
+            bolt12_invoice: None,
+            payment_hash: None,
+            receipt_preimage: None,
+            slot_id: None,
+            paid_via: None,
+            bridge_hold_invoice: None,
+            bridge_incoming_msat: None,
+            bridge_outgoing_msat: None,
+            bridge_spread: None,
+            bridge_cltv_delta: None,
+            bridge_status: None,
+            settled_at: None,
+        }
+    }
+
+    fn short(invoice_status: &str) -> OnchainStatus {
+        OnchainStatus {
+            invoice_status: invoice_status.into(),
+            txid: Some("tx0".into()),
+            amount_sats: Some(2_000),
+            is_settled: false,
+            covered: false,
+            confirmed: true,
+            due_sats: Some(1_000),
+            paid_via: Some("onchain"),
+            references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn short_payment_asks_for_the_rest_without_a_txid() {
+        let v = short_payment_json(&store_row(), &short("New"), 2_000, false);
+        assert_eq!(v["status"], "underpaid");
+        assert_eq!(v["paid"], false);
+        assert!(v["txid"].is_null());
+        assert_eq!(v["amount_received_sats"], 2_000);
+        assert_eq!(v["amount_due_sats"], 1_000);
+        assert_eq!(v["bip21"], "bitcoin:xbt1qaddress?amount=0.00001000");
+        assert!(v["qr_svg"].as_str().unwrap().contains("<svg"));
+    }
+
+    #[test]
+    fn short_payment_on_an_expired_invoice_reports_what_arrived() {
+        let v = short_payment_json(&store_row(), &short("Expired"), 2_000, false);
+        assert_eq!(v["status"], "expired");
+        assert_eq!(v["expired"], true);
+        assert_eq!(v["amount_received_sats"], 2_000);
+        assert!(v["bip21"].is_null());
+        assert!(v["txid"].is_null());
+    }
+
+    #[test]
+    fn a_covered_payment_ignores_xbtpay_expiring_its_invoice() {
+        assert_eq!(covered_payment_status(false, false), "confirming");
+        assert_eq!(covered_payment_status(true, false), "paid");
+        assert_eq!(covered_payment_status(true, true), "expired");
     }
 }

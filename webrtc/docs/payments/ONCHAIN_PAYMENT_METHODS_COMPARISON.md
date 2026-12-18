@@ -278,7 +278,7 @@ Fetch the lawyer's BTCPay creds alongside `onchain_address` + fee, then branch:
 ### 11.5 `check_onchain_payment` — [btcpay_onchain.rs](../../src-rust/paywall/src/handlers/btcpay_onchain.rs)
 Load the row (+`is_direct`). **Direct:** rebuild the lawyer's client via `load_lawyer_btcpay(db, payment.lawyer_id)`, poll **their** store; mark paid/settled; **no forwarding** (`forward_error` always null); creds gone/unreachable → transient "waiting". **Fallback:** existing platform poll + forwarder, unchanged. Response fields identical → **frontend untouched**.
 
-### 11.6 Keep the forwarder off direct invoices — [forwarder.rs](../../src-rust/paywall/src/services/forwarder.rs)
+### 11.6 Keep the forwarder off direct invoices — `forwarder.rs` (deleted December 2026)
 Add `AND is_direct = FALSE` to the `onchain_payment_forwarder` select (direct rows are already `forwarded = TRUE`; explicit belt-and-suspenders). `send_onchain`, the platform hot wallet, and the forwarder all **stay** — serving fallback invoices only.
 
 ### 11.7 Frontend — [Wallet.tsx](../../src/components/ProfileSettings/components/Wallet.tsx)
@@ -310,4 +310,4 @@ Three lawyer-only fields under the on-chain section: **BTCPay URL**, **Store ID*
 
 ---
 
-*Cross-references: [WALLET_PAYMENT_SETUP.md](WALLET_PAYMENT_SETUP.md) (full flow + Appendix A lawyer BTCPay setup), [LIGHTNING_PAYMENT_METHODS_COMPARISON.md](LIGHTNING_PAYMENT_METHODS_COMPARISON.md) (the Lightning sibling of this analysis), [PAYMENT_FUND_FLOW.md](PAYMENT_FUND_FLOW.md) (custody analysis). Trust the code over prose; Method 2 has shipped as the only on-chain path — §11's implementation plan describes the original proposal, not the final shipped shape (see the status update at the top of this doc).*
+*Cross-references: [WALLET_PAYMENT_SETUP.md](WALLET_PAYMENT_SETUP.md) (full flow + Appendix A lawyer BTCPay setup), [LIGHTNING_PAYMENT_METHODS_COMPARISON.md](LIGHTNING_PAYMENT_METHODS_COMPARISON.md) (the Lightning sibling of this analysis), [PAYMENT_FUND_FLOW.md](../historical_docs/PAYMENT_FUND_FLOW.md) (custody analysis). Trust the code over prose; Method 2 has shipped as the only on-chain path — §11's implementation plan describes the original proposal, not the final shipped shape (see the status update at the top of this doc).*

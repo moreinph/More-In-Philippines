@@ -176,6 +176,22 @@ export default function NotificationBody({ n }: { n: NotificationItem }) {
       return <Caption>{`${clientName ?? 'A client'} asked for their refund${amount}.`}</Caption>;
     }
 
+    // Sweep F10: the payment watcher. The lawyer's copy names the client; the client's, the lawyer.
+    case 'payment_stray': {
+      const sats = typeof parsed.amount_sats === 'number' ? `${parsed.amount_sats.toLocaleString('en-US')} sats` : 'money';
+      if ('client_npub' in parsed) {
+        const whose = clientName ? `${clientName}'s payment` : "A client's payment";
+        return <Caption>{`${whose} of ${sats} reached you but couldn't book a time. Refund it once they say where to send it.`}</Caption>;
+      }
+      const to = lawyerName ? ` to Atty. ${lawyerName}` : '';
+      return <Caption>{`Your payment of ${sats}${to} arrived but couldn't book a time. You'll get it back: open Consultations and paste where to send it.`}</Caption>;
+    }
+
+    case 'payment_unmatched': {
+      const sats = typeof parsed.amount_sats === 'number' ? `${parsed.amount_sats.toLocaleString('en-US')} sats` : 'A payment';
+      return <Caption>{`${sats} reached your on-chain address but matched no booking. Refund whoever asks about it.`}</Caption>;
+    }
+
     case 'booking_created':
       return (
         <Caption>

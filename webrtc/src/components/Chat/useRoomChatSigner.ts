@@ -10,7 +10,7 @@ import {
 } from "../Utils/chatSignerAccount";
 
 /** `problem` is the line error code a missing signer would raise (e.g. SIGNER_NO_EXTENSION). */
-export function useRoomChatSigner(enabled: boolean): { problem: string | null; paused: boolean } {
+export function useRoomChatSigner(enabled: boolean, identityKey?: string | null): { problem: string | null; paused: boolean } {
 	const [problem, setProblem] = useState<string | null>(null);
 	const [paused, setPaused] = useState(() => enabled && isChatSignerPaused());
 
@@ -18,14 +18,15 @@ export function useRoomChatSigner(enabled: boolean): { problem: string | null; p
 		if (!enabled) return;
 		let cancelled = false;
 		void getChatSigner().then((result) => {
-			if (!cancelled && !result.ok) setProblem(signerUnavailableCode(result.reason));
+			if (cancelled) return;
+			setProblem(result.ok ? null : signerUnavailableCode(result.reason));
 		});
 		const unsubscribe = subscribeChatSignerPaused(setPaused);
 		return () => {
 			cancelled = true;
 			unsubscribe();
 		};
-	}, [enabled]);
+	}, [enabled, identityKey]);
 
 	return { problem, paused };
 }

@@ -13,6 +13,7 @@
 // carousel or the grid pages not moving, or a consultation card with the wrong status (Ready,
 // Upcoming, Completed, Cancelled).
 
+import { cancelledLabel } from './cancelledLabel';
 import { memo, useCallback, useId, useState, useEffect, useMemo, useRef } from 'react';
 import { useEmbedSheet } from '../Routes/EmbedSheet';
 import { useAppNavigate, useIsEmbedded } from '../../hooks/useAppNavigate';
@@ -154,6 +155,8 @@ export interface Consultation {
   /** A pending reschedule request against this booking, if any. */
   pendingReschedule?: { id: number; requestedStartTime: string; requestedEndTime: string };
   /** An open (non-cancelled) refund record against this booking, if any. */
+  /** A hold that ran out unpaid: never a booking (migration 151, `lapsed_at`). */
+  lapsed?: boolean;
   pendingRefund?: {
     id: number;
     status: string;
@@ -922,7 +925,7 @@ export function ConsultationCard({
     consultation.status === 'ready' ? 'Join now'
       : consultation.status === 'upcoming' ? (start ? formatJoinOpensAt(start) : 'Not yet time')
         : consultation.status === 'pending_verification' ? 'Waiting for your payment to confirm'
-          : 'Cancelled';
+          : cancelledLabel(consultation);
   const canJoin = consultation.status === 'ready' && Boolean(consultation.room);
   const joinHint = consultation.status === 'upcoming' && start
     ? `You can join from ${READY_WINDOW_MS / 60_000} minutes before the start.`
@@ -1000,7 +1003,7 @@ export function ConsultationCard({
               }}
             />
           )}
-          {rescheduleRequested ? 'Reschedule requested' : meta.label}
+          {rescheduleRequested ? 'Reschedule requested' : consultation.status === 'cancelled' ? cancelledLabel(consultation) : meta.label}
         </Box>
         {/* The band ends in the accent on this side, so the date takes the accent's own ink. */}
         <Typography variant="body2" sx={{ color: banded ? 'primary.contrastText' : 'text.secondary' }}>

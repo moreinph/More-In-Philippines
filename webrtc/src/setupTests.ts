@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 
 import { useLoginState, useTokenState } from './components/States/AuthStates';
+import { __setServerClockOffsetForTest } from './components/Utils/serverClock';
 
 const alertMock = jest.fn();
 const shouldSilenceConsole = process.env.DEBUG_TEST_LOGS !== 'true';
@@ -31,6 +32,8 @@ Object.defineProperty(window, 'matchMedia', {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Chat awaits a server-time measurement before publishing; pinned so no test reaches the network.
+  __setServerClockOffsetForTest(0);
 
   // Optionally silence console output during tests to keep test output clean
   if (shouldSilenceConsole) {

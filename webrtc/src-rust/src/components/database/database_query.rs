@@ -353,6 +353,13 @@ async fn lawyer_page(
     }))
 }
 
+// Every hold starts short, whatever the method: the paywall stretches it to the payment's own
+// expiry once a payment exists. A flat 24 h for on-chain kept a slot from everyone for a day
+// after a start that failed or a tab that closed (F6).
+fn hold_duration(_payment_method: Option<&str>) -> chrono::Duration {
+    chrono::Duration::minutes(30)
+}
+
 // Reserves a time slot for a short-lived 'pending' hold for the authenticated end-user
 // before payment, makes the partial unique index atomic
 // a second end-user going for the same slot gets a 409 CONFLICT and never reaches payment.
@@ -466,16 +473,9 @@ pub async fn reserve_slot(
         ));
     }
 
-    // Claim the slot as a hold sized to the payment method's own expiry window: on-chain
-    // BTCPay checkouts are valid for 24 hours, Lightning invoices for 30 minutes. ON
-    // CONFLICT against the partial unique index makes this a no-op if someone already
+    // ON CONFLICT against the partial unique index makes this a no-op if someone already
     // holds/booked it.
-    let hold_duration = if slot.payment_method.as_deref() == Some("onchain") {
-        chrono::Duration::hours(24)
-    } else {
-        chrono::Duration::minutes(30)
-    };
-    let reserved_until = chrono::Utc::now() + hold_duration;
+    let reserved_until = chrono::Utc::now() + hold_duration(slot.payment_method.as_deref());
 
     let inserted = sqlx::query!(
         "INSERT INTO public.lawyer_time_slots
@@ -1034,31 +1034,33 @@ pub async fn add_booked_slot(
     // the paywall's watcher: ownership alone would let a client book with a request they
     // never paid. It books as 'onchain_static', confirmed only once the payment is; the
     // watcher confirms a booking made while the payment was merely seen when it confirms.
-    // An XBTPay row (watch_status NULL) must likewise have been seen by XBTPay, which the
-    // paywall records as a txid or paid; linking it is how a cancelled booking finds its refund.
+    // An XBTPay row (watch_status NULL) must be paid by XBTPay's own count, which for on-chain
+    // is at its confirmation (sweep X2/X3); linking it is how a cancelled booking finds its refund.
     let mut onchain_tier: Option<String> = None;
     if let Some(onchain_payment_id) = slot.onchain_payment_id {
-        let (payment_lawyer_id, payment_client_id, watch_status, txid, paid) = sqlx::query_as::<
-            _,
-            (
-                i32,
-                Option<i64>,
-                Option<String>,
-                Option<String>,
-                Option<bool>,
-            ),
-        >(
-            "SELECT lawyer_id, client_id, watch_status, txid, paid
+        let (payment_lawyer_id, payment_client_id, watch_status, paid, resolution, payment_slot) =
+            sqlx::query_as::<
+                _,
+                (
+                    i32,
+                    Option<i64>,
+                    Option<String>,
+                    Option<bool>,
+                    Option<String>,
+                    Option<i64>,
+                ),
+            >(
+                "SELECT lawyer_id, client_id, watch_status, paid, resolution, slot_id
              FROM btcpay_onchain_payments WHERE id = $1",
-        )
-        .bind(onchain_payment_id)
-        .fetch_optional(pool.get_ref())
-        .await
-        .map_err(|e| {
-            error!(error = ?e, "failed to look up onchain payment");
-            ApiError::Db(e)
-        })?
-        .ok_or_else(|| ApiError::NotFound("On-chain payment not found".into()))?;
+            )
+            .bind(onchain_payment_id)
+            .fetch_optional(pool.get_ref())
+            .await
+            .map_err(|e| {
+                error!(error = ?e, "failed to look up onchain payment");
+                ApiError::Db(e)
+            })?
+            .ok_or_else(|| ApiError::NotFound("On-chain payment not found".into()))?;
 
         if payment_lawyer_id != slot.lawyer_id {
             return Err(ApiError::Forbidden(
@@ -1081,9 +1083,34 @@ pub async fn add_booked_slot(
                 }
             };
             onchain_tier = Some("onchain_static".to_string());
-        } else if unwatched_payment_seen(paid.unwrap_or(false), txid.as_deref()) {
-            payment = BookingPayment::XbtpayOnchainSeen;
+        } else if unwatched_payment_books(paid.unwrap_or(false)) {
+            let held_slot: Option<i64> = sqlx::query_scalar(
+                "SELECT id FROM lawyer_time_slots
+                  WHERE lawyer_id = $1 AND start_time = $2 AND end_time = $3
+                    AND client_id = $4 AND status = 'pending'",
+            )
+            .bind(slot.lawyer_id)
+            .bind(slot.start_time)
+            .bind(slot.end_time)
+            .bind(client_id)
+            .fetch_optional(pool.get_ref())
+            .await
+            .map_err(|e| {
+                error!(error = ?e, "failed to look up the hold for an XBTPay payment");
+                ApiError::Db(e)
+            })?;
+            if let Some(refusal) =
+                xbtpay_booking_refusal(resolution.as_deref(), payment_slot, held_slot)
+            {
+                return Err(ApiError::ConflictWithCode(
+                    refusal.message().into(),
+                    refusal.code(),
+                ));
+            }
+            payment = BookingPayment::XbtpayPaid;
         } else {
+            // Seen but not confirmed: the slot stays held for the payment and the client's
+            // screen tries again on its next check (sweep X2/X3).
             return Err(ApiError::BadRequest(
                 "On-chain payment has not been received yet".into(),
             ));
@@ -1369,7 +1396,7 @@ pub async fn add_booked_slot(
 enum BookingPayment {
     None,
     PaidInvoice,
-    XbtpayOnchainSeen,
+    XbtpayPaid,
     StaticOnchainSeen,
     StaticOnchainConfirmed,
 }
@@ -1381,7 +1408,7 @@ fn confirms_on_booking(payment: BookingPayment) -> bool {
     matches!(
         payment,
         BookingPayment::PaidInvoice
-            | BookingPayment::XbtpayOnchainSeen
+            | BookingPayment::XbtpayPaid
             | BookingPayment::StaticOnchainConfirmed
     )
 }
@@ -1463,11 +1490,55 @@ async fn probono_code_fits(
     })
 }
 
-/// Whether a payment the paywall tracks without a watcher has been seen. The paywall writes
-/// `txid` and `paid` only from XBTPay's own answer or, for a BOLT12 row, after checking the
-/// client's receipt against the invoice's payment hash; never from the client's word alone.
-fn unwatched_payment_seen(paid: bool, txid: Option<&str>) -> bool {
-    paid || txid.is_some()
+/// Whether an XBTPay payment (no watcher of ours) may book: only once XBTPay counts it paid,
+/// which for on-chain is at its confirmation. Seen in the mempool is not enough: a replaced or
+/// double-spent payment would keep a free, confirmed booking (sweep X2/X3).
+fn unwatched_payment_books(paid: bool) -> bool {
+    paid
+}
+
+/// Why an XBTPay payment may not book the client's current hold. The paywall's watcher concludes
+/// every XBTPay payment, booking it or turning it into a refund, and a concluded payment must
+/// never book again: a late payment reopened the booking page, which held the same time afresh
+/// and booked it, so the client had the booking and the refund (sweep F18). A payment also books
+/// only the hold it was made for.
+#[derive(Debug, PartialEq, Eq)]
+enum XbtpayRefusal {
+    /// The watcher booked it first, while the client's page was still open: not a failure.
+    AlreadyBooked,
+    NotForThisBooking,
+}
+
+impl XbtpayRefusal {
+    fn code(&self) -> &'static str {
+        match self {
+            XbtpayRefusal::AlreadyBooked => "PAYMENT_ALREADY_BOOKED",
+            XbtpayRefusal::NotForThisBooking => "PAYMENT_NOT_FOR_THIS_BOOKING",
+        }
+    }
+
+    fn message(&self) -> &'static str {
+        match self {
+            XbtpayRefusal::AlreadyBooked => "This payment has already booked your consultation.",
+            XbtpayRefusal::NotForThisBooking => "This payment arrived after your time was released, so it can't book. It is being refunded to you: see My Consultations.",
+        }
+    }
+}
+
+fn xbtpay_booking_refusal(
+    resolution: Option<&str>,
+    payment_slot: Option<i64>,
+    held_slot: Option<i64>,
+) -> Option<XbtpayRefusal> {
+    match resolution {
+        Some("booked") => return Some(XbtpayRefusal::AlreadyBooked),
+        Some(_) => return Some(XbtpayRefusal::NotForThisBooking),
+        None => {}
+    }
+    match payment_slot {
+        Some(own) if held_slot != Some(own) => Some(XbtpayRefusal::NotForThisBooking),
+        _ => None,
+    }
 }
 
 /// Records how a booking was paid, in `slot_payments`. A booking with none of the five (a pro bono
@@ -1602,6 +1673,7 @@ async fn list_client_bookings(
         ClientBookingWithLawyerNpub,
         r#"SELECT s.id, s.lawyer_id, u.npub AS lawyer_npub, s.start_time, s.end_time,
                   s.status, s.reason, s.attorney_confirmed,
+                  s.lapsed_at IS NOT NULL AS "lapsed!",
                   (SELECT jsonb_build_object(
                        'id', r.id,
                        'requested_start_time', r.requested_start_time,
@@ -1682,6 +1754,7 @@ async fn page_client_history(
         ClientBookingWithLawyerNpub,
         r#"SELECT s.id, s.lawyer_id, u.npub AS lawyer_npub, s.start_time, s.end_time,
                   s.status, s.reason, s.attorney_confirmed,
+                  s.lapsed_at IS NOT NULL AS "lapsed!",
                   (SELECT jsonb_build_object(
                        'id', r.id,
                        'requested_start_time', r.requested_start_time,
@@ -2241,6 +2314,31 @@ pub async fn create_admin_calendar_event(
     Ok(HttpResponse::Ok().json(serde_json::json!({ "id": result.id })))
 }
 
+/// GET /db_api/admin/schedule/external?from=&to= — the caller's own connected-calendar blocks
+/// overlapping the dates on screen, for the "My Calendar" view. Always the caller's own: a Host
+/// does not see a paralegal's outside calendar. Read-only, and never part of a booking check.
+pub async fn get_my_external_blocks(
+    req: HttpRequest,
+    pool: web::Data<sqlx::PgPool>,
+    query: web::Query<CalendarWindowQuery>,
+) -> Result<HttpResponse, ApiError> {
+    let claims = claims_from_req(&req).map_err(|e| ApiError::Unauthorized(e.to_string()))?;
+    let (from, to) = calendar_window(query.from.as_ref(), query.to.as_ref())?;
+    let mut blocks = external_slots(
+        pool.get_ref(),
+        i64::from(claims.user_id),
+        Audience::Owner,
+        Some(from),
+    )
+    .await
+    .map_err(|e| {
+        error!(error = ?e, "database query failed while fetching external calendar blocks");
+        ApiError::Db(e)
+    })?;
+    blocks.retain(|b| b.start_time < to);
+    Ok(HttpResponse::Ok().json(blocks))
+}
+
 /// GET /db_api/admin/schedule/events?scope=own|all&from=&to= — the Admin Calendar's read
 /// endpoint, limited to events overlapping the dates on screen (see `calendar_window`), and
 /// role-branched:
@@ -2682,8 +2780,8 @@ mod confirms_on_booking_tests {
     }
 
     #[test]
-    fn an_xbtpay_onchain_payment_confirms_once_seen() {
-        assert!(confirms_on_booking(BookingPayment::XbtpayOnchainSeen));
+    fn an_xbtpay_payment_confirms_once_paid() {
+        assert!(confirms_on_booking(BookingPayment::XbtpayPaid));
     }
 
     #[test]
@@ -2765,21 +2863,89 @@ mod booking_time_tests {
 
 #[cfg(test)]
 mod unwatched_payment_tests {
-    use super::unwatched_payment_seen;
+    use super::unwatched_payment_books;
 
+    // Sweep X2/X3: seen at 0 confirmations is not enough. A payment still in the mempool can be
+    // replaced (RBF) or double-spent, and booked a free, lawyer-confirmed consultation.
     #[test]
-    fn xbtpay_payment_with_txid_counts_as_seen() {
-        assert!(unwatched_payment_seen(false, Some("73aff035e57eca3e")));
+    fn xbtpay_payment_only_seen_does_not_book() {
+        assert!(!unwatched_payment_books(false));
     }
 
-    // A Lightning payment is settled at once; paid alone must book even if no txid was stored.
+    // XBTPay says paid at its confirmation; a Lightning payment is paid at once, txid or not.
     #[test]
-    fn xbtpay_paid_payment_counts_as_seen() {
-        assert!(unwatched_payment_seen(true, None));
+    fn xbtpay_paid_payment_books() {
+        assert!(unwatched_payment_books(true));
+    }
+}
+
+#[cfg(test)]
+mod hold_duration_tests {
+    use super::hold_duration;
+
+    // A start that fails, or a closed tab, must not keep the slot from everyone for a day (F6).
+    #[test]
+    fn an_onchain_hold_starts_as_short_as_a_lightning_one() {
+        assert_eq!(
+            hold_duration(Some("onchain")),
+            chrono::Duration::minutes(30)
+        );
+        assert_eq!(
+            hold_duration(Some("lightning")),
+            chrono::Duration::minutes(30)
+        );
+        assert_eq!(hold_duration(None), chrono::Duration::minutes(30));
+    }
+}
+
+#[cfg(test)]
+mod xbtpay_booking_refusal_tests {
+    use super::{xbtpay_booking_refusal, XbtpayRefusal};
+
+    #[test]
+    fn books_the_hold_the_payment_was_made_for() {
+        assert_eq!(xbtpay_booking_refusal(None, Some(527), Some(527)), None);
+    }
+
+    // Sweep F18: a late payment the watcher turned into a refund reopened the booking page and
+    // booked a fresh hold at the same time, so the client got the booking and the refund.
+    #[test]
+    fn refuses_a_payment_the_watcher_already_settled() {
+        assert_eq!(
+            xbtpay_booking_refusal(Some("stray"), Some(527), Some(527)),
+            Some(XbtpayRefusal::NotForThisBooking)
+        );
+        assert_eq!(
+            xbtpay_booking_refusal(Some("dead"), None, None),
+            Some(XbtpayRefusal::NotForThisBooking)
+        );
+    }
+
+    // The watcher can book a paid payment before the open tab does; the tab must not show an
+    // error for the consultation it just got.
+    #[test]
+    fn tells_the_tab_when_the_watcher_booked_it_first() {
+        assert_eq!(
+            xbtpay_booking_refusal(Some("booked"), Some(527), None),
+            Some(XbtpayRefusal::AlreadyBooked)
+        );
     }
 
     #[test]
-    fn xbtpay_payment_without_txid_or_paid_is_not_seen() {
-        assert!(!unwatched_payment_seen(false, None));
+    fn refuses_a_hold_other_than_the_payments_own() {
+        assert_eq!(
+            xbtpay_booking_refusal(None, Some(527), Some(528)),
+            Some(XbtpayRefusal::NotForThisBooking)
+        );
+        assert_eq!(
+            xbtpay_booking_refusal(None, Some(527), None),
+            Some(XbtpayRefusal::NotForThisBooking)
+        );
+    }
+
+    // Rows from before XBTPay payments stored their slot can only be matched by time.
+    #[test]
+    fn lets_a_payment_with_no_slot_on_file_book_by_time() {
+        assert_eq!(xbtpay_booking_refusal(None, None, Some(528)), None);
     }
 }

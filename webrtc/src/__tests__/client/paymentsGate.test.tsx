@@ -62,7 +62,7 @@ describe("paid booking while the payment layer is withheld", () => {
   describe("with payments off", () => {
     it("offers no Bitcoin route", () => {
       renderModal({ lawyerBadged: true });
-      expect(screen.queryByText(/Payment Mode in Bitcoin/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Pay in Bitcoin \(XBT\)/i)).not.toBeInTheDocument();
     });
 
     it("says the payment layer is being worked on rather than just failing", () => {
@@ -84,7 +84,7 @@ describe("paid booking while the payment layer is withheld", () => {
       // Guards the removal path: flipping the flag must be enough, with nothing else to undo.
       mockPaymentsEnabled = true;
       renderModal({ lawyerBadged: true });
-      expect(screen.getByText(/Payment Mode in Bitcoin/i)).toBeInTheDocument();
+      expect(screen.getByText(/Pay in Bitcoin \(XBT\)/i)).toBeInTheDocument();
     });
 
     it("shows no withheld-payment notice", () => {

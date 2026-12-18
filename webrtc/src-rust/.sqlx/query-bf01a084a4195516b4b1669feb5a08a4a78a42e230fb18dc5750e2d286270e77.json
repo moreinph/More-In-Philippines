@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id, s.lawyer_id, u.npub AS lawyer_npub, s.start_time, s.end_time,\n                  s.status, s.reason, s.attorney_confirmed,\n                  s.lapsed_at IS NOT NULL AS \"lapsed!\",\n                  (SELECT jsonb_build_object(\n                       'id', r.id,\n                       'requested_start_time', r.requested_start_time,\n                       'requested_end_time', r.requested_end_time\n                   ) FROM public.booking_reschedule_requests r\n                    WHERE r.slot_id = s.id AND r.status = 'pending'\n                    LIMIT 1) AS \"pending_reschedule: Json<PendingReschedulePreview>\",\n                  (SELECT jsonb_build_object(\n                       'id', rf.id,\n                       'status', rf.status,\n                       'amount_sats', rf.amount_sats,\n                       'original_rail', rf.original_rail,\n                       'refund_destination', rf.refund_destination,\n                       'settled_at', rf.settled_at,\n                       'destination_given_at', rf.destination_given_at,\n                       'marked_paid_at', rf.marked_paid_at,\n                       'refund_txid', rf.refund_txid,\n                       'refund_received_sats', rf.refund_received_sats,\n                       'refund_confirmations', rf.refund_confirmations,\n                       'refund_confirmations_required', rf.refund_confirmations_required,\n                       'relayed', rf.source_onchain_payment_id IS NOT NULL\n                   ) FROM public.refund_requests rf\n                    WHERE rf.slot_id = s.id AND rf.status <> 'cancelled'\n                    LIMIT 1) AS \"pending_refund: Json<PendingRefundPreview>\"\n           FROM public.lawyer_time_slots s\n           LEFT JOIN public.users u ON u.id = s.lawyer_id\n           WHERE s.client_id = $1 AND s.status IN ('booked', 'cancelled')\n             AND ($2 = false OR (s.status = 'booked'\n                                 AND (s.attorney_confirmed = false OR s.end_time > now())))\n           ORDER BY s.start_time ASC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "lawyer_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "lawyer_npub",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "start_time",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 4,
+        "name": "end_time",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "status",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 6,
+        "name": "reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "attorney_confirmed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "lapsed!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "pending_reschedule: Json<PendingReschedulePreview>",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 10,
+        "name": "pending_refund: Json<PendingRefundPreview>",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "bf01a084a4195516b4b1669feb5a08a4a78a42e230fb18dc5750e2d286270e77"
+}

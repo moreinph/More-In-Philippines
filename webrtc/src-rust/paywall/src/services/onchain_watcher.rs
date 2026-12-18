@@ -276,6 +276,121 @@ pub fn plan(requests: &[OpenRequest], snapshot: &ChainSnapshot, required: i64) -
     actions
 }
 
+/// An output to a watched static address that no request claims (sweep F10): a wrong amount,
+/// or a payment after its request lapsed. Recorded for the lawyer; nothing says who sent it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unmatched {
+    pub script: ScriptBuf,
+    pub txid: Txid,
+    pub vout: u32,
+    pub amount_sats: i64,
+    pub height: i32,
+}
+
+/// The outputs in this snapshot that pay a watched address and that no open request claims,
+/// counting those `plan` just matched. Only outputs in a block (a mempool payment can still be
+/// replaced) and mined after the address's oldest open request (older history isn't listed).
+/// Outputs of requests that already closed are filtered when recording, by their (txid, vout).
+pub fn unmatched_outputs(
+    requests: &[OpenRequest],
+    snapshot: &ChainSnapshot,
+    actions: &[Action],
+) -> Vec<Unmatched> {
+    let mut claimed: HashSet<(Txid, u32)> = HashSet::new();
+    for r in requests {
+        if let (WatchStatus::Seen, Some(txid)) = (&r.status, r.txid) {
+            if let Some(tx) = snapshot.transactions.get(&txid) {
+                for (vout, out) in tx.output.iter().enumerate() {
+                    if out.script_pubkey == r.script {
+                        claimed.insert((txid, vout as u32));
+                    }
+                }
+            }
+        }
+    }
+    for a in actions {
+        if let Action::Seen { txid, vout, .. } = a {
+            claimed.insert((*txid, *vout));
+        }
+    }
+    let mut oldest: HashMap<&ScriptBuf, i64> = HashMap::new();
+    for r in requests {
+        oldest
+            .entry(&r.script)
+            .and_modify(|h| *h = (*h).min(r.created_height))
+            .or_insert(r.created_height);
+    }
+    let mut found = Vec::new();
+    let mut scripts: Vec<_> = oldest.into_iter().collect();
+    scripts.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    for (script, from_height) in scripts {
+        for entry in snapshot.histories.get(script).into_iter().flatten() {
+            if entry.height <= 0 || i64::from(entry.height) <= from_height {
+                continue;
+            }
+            let Some(tx) = snapshot.transactions.get(&entry.txid) else {
+                continue;
+            };
+            for (vout, out) in tx.output.iter().enumerate() {
+                let vout = vout as u32;
+                if &out.script_pubkey == script && !claimed.contains(&(entry.txid, vout)) {
+                    found.push(Unmatched {
+                        script: script.clone(),
+                        txid: entry.txid,
+                        vout,
+                        amount_sats: out.value.to_sat() as i64,
+                        height: entry.height,
+                    });
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Records an unmatched output for the lawyer and tells them, once. Skipped when a payment row
+/// already owns the output (a request that has since closed). True when newly recorded.
+pub async fn record_unmatched(
+    db: &Pool<Postgres>,
+    lawyer_id: i32,
+    address: &str,
+    txid: &str,
+    vout: i32,
+    amount_sats: i64,
+    height: i32,
+) -> Result<bool, sqlx::Error> {
+    let id: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO unmatched_payments (lawyer_id, address, txid, vout, amount_sats, height)
+         SELECT $1, $2, $3, $4, $5, $6
+          WHERE NOT EXISTS (SELECT 1 FROM btcpay_onchain_payments WHERE txid = $3 AND vout = $4)
+         ON CONFLICT (txid, vout) DO NOTHING
+         RETURNING id",
+    )
+    .bind(lawyer_id)
+    .bind(address)
+    .bind(txid)
+    .bind(vout)
+    .bind(amount_sats)
+    .bind(height)
+    .fetch_optional(db)
+    .await?;
+    let Some(id) = id else { return Ok(false) };
+    let body = serde_json::json!({ "amount_sats": amount_sats, "txid": txid }).to_string();
+    if let Err(e) = crate::services::notifications::create_notification_once(
+        db,
+        lawyer_id,
+        "payment_unmatched",
+        "Payment matched no booking",
+        Some(&body),
+        id,
+    )
+    .await
+    {
+        eprintln!("[onchain watcher] unmatched payment notification failed: {e}");
+    }
+    Ok(true)
+}
+
 // ==================== The loop ====================
 
 /// Runs forever. main.rs restarts it if it ever returns, like the other background jobs.
@@ -317,12 +432,64 @@ async fn run_once(db: &Pool<Postgres>, settings: &OnchainSettings) -> Result<(),
             .await
             .map_err(|e| format!("Electrum task panicked: {e}"))??;
 
-    for action in plan(&requests, &snapshot, settings.required_confirmations) {
-        if let Err(e) = apply(db, &action).await {
+    let actions = plan(&requests, &snapshot, settings.required_confirmations);
+    for action in &actions {
+        if let Err(e) = apply(db, action).await {
             eprintln!("[onchain watcher] could not apply {action:?}: {e}");
         }
     }
+
+    // Sweep F10: money to a watched address that matched no request is recorded for the lawyer.
+    let found = unmatched_outputs(&requests, &snapshot, &actions);
+    if !found.is_empty() {
+        let owners = watched_addresses(db, settings.network()).await?;
+        for u in found {
+            let Some((lawyer_id, address)) = owners.get(&u.script) else {
+                continue;
+            };
+            let recorded = record_unmatched(
+                db,
+                *lawyer_id,
+                address,
+                &u.txid.to_string(),
+                u.vout as i32,
+                u.amount_sats,
+                u.height,
+            )
+            .await;
+            match recorded {
+                Ok(true) => eprintln!(
+                    "[onchain watcher] {}:{} ({} sats) matched no request: recorded for lawyer {lawyer_id}",
+                    u.txid, u.vout, u.amount_sats
+                ),
+                Ok(false) => {}
+                Err(e) => eprintln!("[onchain watcher] could not record {}:{}: {e}", u.txid, u.vout),
+            }
+        }
+    }
     Ok(())
+}
+
+/// Which lawyer each watched address belongs to, keyed by its script.
+async fn watched_addresses(
+    db: &Pool<Postgres>,
+    network: Network,
+) -> Result<HashMap<ScriptBuf, (i32, String)>, String> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT lawyer_id, address FROM btcpay_onchain_payments
+          WHERE watch_status IN ('awaiting', 'seen')",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("could not load watched addresses: {e}"))?;
+    let mut owners = HashMap::new();
+    for row in rows {
+        let address: String = row.get("address");
+        if let Ok(a) = electrum::parse_address(&address, network) {
+            owners.insert(a.script_pubkey(), (row.get::<i32, _>("lawyer_id"), address));
+        }
+    }
+    Ok(owners)
 }
 
 async fn expire_stale(db: &Pool<Postgres>) -> Result<(), String> {
@@ -540,6 +707,62 @@ pub(crate) async fn extend_hold(db: &Pool<Postgres>, slot_id: Option<i64>, clien
     }
 }
 
+/// Whether `address` belongs to this lawyer's static route: the saved static address, or one a
+/// static request used (sweep F5). An XBTPay invoice on such an address is refused, so one
+/// payment can never count for both routes when the two share a wallet.
+pub async fn address_used_by_static_route(
+    db: &Pool<Postgres>,
+    lawyer_id: i32,
+    address: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM lawyer_payment_methods
+                         WHERE user_id = $1 AND onchain_address = $2)
+             OR EXISTS (SELECT 1 FROM btcpay_onchain_payments
+                         WHERE lawyer_id = $1 AND address = $2 AND watch_status IS NOT NULL)",
+    )
+    .bind(lawyer_id)
+    .bind(address)
+    .fetch_one(db)
+    .await
+}
+
+/// Keeps the client's own hold for as long as the payment they just started can be paid.
+/// reserve_slot holds only a short start window, so a start that fails or a tab that closes
+/// frees the slot soon instead of a day later (F6). Only this client's pending hold, and
+/// never shorter: `slot_id` comes from the client.
+pub async fn hold_until(
+    db: &Pool<Postgres>,
+    slot_id: Option<i64>,
+    client_id: i64,
+    until: chrono::DateTime<chrono::Utc>,
+) {
+    let Some(slot_id) = slot_id else {
+        return;
+    };
+    if let Err(e) = sqlx::query(
+        "UPDATE lawyer_time_slots
+            SET reserved_until = GREATEST(COALESCE(reserved_until, now()), $3),
+                updated_at = now()
+          WHERE id = $1 AND client_id = $2 AND status = 'pending'",
+    )
+    .bind(slot_id)
+    .bind(client_id)
+    .bind(until)
+    .execute(db)
+    .await
+    {
+        eprintln!("[slot hold] could not hold slot {slot_id} until the payment expires: {e}");
+    }
+}
+
+/// A Lightning offer receipt still books after its invoice expires, so its hold outlasts it.
+pub fn offer_hold_until(
+    expires_at: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    expires_at + chrono::Duration::minutes(30)
+}
+
 /// The same two notifications the BTCPay path sends on settlement. Log-and-continue: the
 /// payment is already confirmed on-chain, and a failed insert must not undo that.
 /// create_notification_once keeps a retry from writing a second row.
@@ -719,6 +942,70 @@ mod tests {
                 confirmations: 0
             }]
         );
+    }
+
+    // ---------- unmatched (sweep F10) ----------
+
+    #[test]
+    fn a_confirmed_wrong_amount_is_unmatched() {
+        // S3: 50,000 sent where 49,999 was asked.
+        let a = script(1);
+        let tx = tx_paying(&[(a.clone(), 50_000)], 1);
+        let snap = snapshot(101, &[(&a, &tx, 101)]);
+        let requests = [awaiting(7, &a, 49_999, 100)];
+        let actions = plan(&requests, &snap, 1);
+        assert_eq!(
+            unmatched_outputs(&requests, &snap, &actions),
+            vec![Unmatched {
+                script: a.clone(),
+                txid: tx.compute_txid(),
+                vout: 0,
+                amount_sats: 50_000,
+                height: 101
+            }]
+        );
+    }
+
+    #[test]
+    fn a_matched_payment_is_not_unmatched() {
+        let a = script(1);
+        let tx = tx_paying(&[(a.clone(), 49_999)], 1);
+        let snap = snapshot(101, &[(&a, &tx, 101)]);
+        let requests = [awaiting(7, &a, 49_999, 100)];
+        let actions = plan(&requests, &snap, 1);
+        assert!(unmatched_outputs(&requests, &snap, &actions).is_empty());
+    }
+
+    #[test]
+    fn a_seen_requests_own_output_is_not_unmatched() {
+        let a = script(1);
+        let tx = tx_paying(&[(a.clone(), 49_999)], 1);
+        let snap = snapshot(101, &[(&a, &tx, 101)]);
+        let mut seen = awaiting(7, &a, 49_999, 100);
+        seen.status = WatchStatus::Seen;
+        seen.txid = Some(tx.compute_txid());
+        let requests = [seen];
+        let actions = plan(&requests, &snap, 1);
+        assert!(unmatched_outputs(&requests, &snap, &actions).is_empty());
+    }
+
+    #[test]
+    fn a_wrong_amount_still_in_the_mempool_waits() {
+        // It could be replaced; only a payment in a block is recorded.
+        let a = script(1);
+        let tx = tx_paying(&[(a.clone(), 50_000)], 1);
+        let snap = snapshot(100, &[(&a, &tx, 0)]);
+        let requests = [awaiting(7, &a, 49_999, 100)];
+        assert!(unmatched_outputs(&requests, &snap, &plan(&requests, &snap, 1)).is_empty());
+    }
+
+    #[test]
+    fn history_from_before_the_oldest_request_is_not_listed() {
+        let a = script(1);
+        let old = tx_paying(&[(a.clone(), 12_345)], 1);
+        let snap = snapshot(120, &[(&a, &old, 90)]);
+        let requests = [awaiting(7, &a, 49_999, 100)];
+        assert!(unmatched_outputs(&requests, &snap, &plan(&requests, &snap, 1)).is_empty());
     }
 
     #[test]

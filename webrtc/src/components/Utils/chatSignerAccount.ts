@@ -6,6 +6,7 @@
  */
 import { getPublicKey, nip19 } from "nostr-tools";
 import { CHAT_EXTENSION_SIGNER } from "../../config/api";
+import { useTokenState } from "../States/AuthStates";
 import { getNamespacedAccountInfo } from "./AuthContext";
 import {
 	EXTENSION_CALL_TIMEOUT_MS,
@@ -18,6 +19,7 @@ import {
 export type ChatSignerUnavailableReason =
 	| "NO_KEY"
 	| "INVALID_NSEC"
+	| "ACCOUNT_MISMATCH"
 	| "DISABLED"
 	| "NO_EXTENSION"
 	| "EXTENSION_NO_NIP44"
@@ -73,22 +75,62 @@ function decodeNsec(nsec: unknown): Uint8Array | null {
 
 const unavailable = (reason: ChatSignerUnavailableReason): ChatSignerResult => ({ ok: false, reason });
 
+/** The active JWT session's hex pubkey, or null when no valid bech32 npub is loaded. */
+function sessionPubkeyHex(): string | null {
+	const npub = useTokenState.getState().npub;
+	if (!npub) return null;
+	try {
+		const decoded = nip19.decode(npub);
+		if (decoded.type === "npub" && typeof decoded.data === "string" && HEX_PUBKEY.test(decoded.data)) {
+			return decoded.data;
+		}
+	} catch {
+		// Non-bech32 or unset: skip the mismatch guard rather than rejecting.
+	}
+	return null;
+}
+
+function readStoredAccountInfo(expectedHex: string | null): Record<string, unknown> {
+	return getNamespacedAccountInfo(useTokenState.getState().authContext, expectedHex);
+}
+
+/** True when a raw storage entry holds signing material for a different pubkey than `expectedHex`. */
+function hasKeyForOtherAccount(info: Record<string, unknown>, expectedHex: string): boolean {
+	if (info.signerType === "nip-07") {
+		return typeof info.pubkey === "string" && HEX_PUBKEY.test(info.pubkey) && info.pubkey !== expectedHex;
+	}
+	const sk = decodeNsec(info.nsec);
+	return sk !== null && getPublicKey(sk) !== expectedHex;
+}
+
 /** The signer chat should use right now, or why it can't run. */
 export async function getChatSigner(): Promise<ChatSignerResult> {
-	const info = getNamespacedAccountInfo();
+	const expectedHex = sessionPubkeyHex();
+	const info = readStoredAccountInfo(expectedHex);
 	if (info.signerType === "nip-07") {
-		return extensionResult(info.pubkey);
+		if (expectedHex && typeof info.pubkey === "string" && HEX_PUBKEY.test(info.pubkey) && info.pubkey !== expectedHex) {
+			return unavailable("ACCOUNT_MISMATCH");
+		}
+		return extensionResult(info.pubkey, expectedHex);
 	}
 	if (typeof info.nsec !== "string") {
+		if (expectedHex && hasKeyForOtherAccount(getNamespacedAccountInfo(useTokenState.getState().authContext), expectedHex)) {
+			return unavailable("ACCOUNT_MISMATCH");
+		}
 		return unavailable("NO_KEY");
 	}
 	const secretKey = decodeNsec(info.nsec);
-	return secretKey ? { ok: true, signer: secretKeySigner(secretKey) } : unavailable("INVALID_NSEC");
+	if (!secretKey) return unavailable("INVALID_NSEC");
+	if (expectedHex && getPublicKey(secretKey) !== expectedHex) {
+		return unavailable("ACCOUNT_MISMATCH");
+	}
+	return { ok: true, signer: secretKeySigner(secretKey) };
 }
 
-async function extensionResult(pubkey: unknown): Promise<ChatSignerResult> {
+async function extensionResult(pubkey: unknown, expectedHex: string | null): Promise<ChatSignerResult> {
 	if (!CHAT_EXTENSION_SIGNER) return unavailable("DISABLED");
 	if (typeof pubkey !== "string" || !HEX_PUBKEY.test(pubkey)) return unavailable("NO_KEY");
+	if (expectedHex && pubkey !== expectedHex) return unavailable("ACCOUNT_MISMATCH");
 	const provider = await findExtension();
 	if (!provider) return unavailable("NO_EXTENSION");
 	if (!provider.nip44) return unavailable("EXTENSION_NO_NIP44");
@@ -158,13 +200,18 @@ async function checkExtensionAccount(provider: Nip07Provider, pubkeyHex: string)
  */
 export function chatIdentityHex(): string | null {
 	try {
-		const info = getNamespacedAccountInfo();
+		const expectedHex = sessionPubkeyHex();
+		const info = readStoredAccountInfo(expectedHex);
+		let hex: string | null = null;
 		if (info.signerType === "nip-07") {
 			const { pubkey } = info;
-			return CHAT_EXTENSION_SIGNER && typeof pubkey === "string" && HEX_PUBKEY.test(pubkey) ? pubkey : null;
+			hex = CHAT_EXTENSION_SIGNER && typeof pubkey === "string" && HEX_PUBKEY.test(pubkey) ? pubkey : null;
+		} else {
+			const secretKey = decodeNsec(info.nsec);
+			hex = secretKey ? getPublicKey(secretKey) : null;
 		}
-		const secretKey = decodeNsec(info.nsec);
-		return secretKey ? getPublicKey(secretKey) : null;
+		if (!hex || (expectedHex && hex !== expectedHex)) return null;
+		return hex;
 	} catch {
 		return null;
 	}
@@ -191,9 +238,19 @@ export const SIGNER_REFUSED = "SIGNER_REFUSED";
  * chat is on. Synchronous, for render-time gates.
  */
 export function hasChatKey(): boolean {
-	const info = getNamespacedAccountInfo();
+	const info = readStoredAccountInfo(sessionPubkeyHex());
 	if (info.signerType === "nip-07") return chatIdentityHex() !== null;
 	return !!info.nsec;
+}
+
+/** True when the browser holds a stored chat key, but it belongs to a different account than the active session. */
+export function hasChatKeyMismatch(): boolean {
+	const expectedHex = sessionPubkeyHex();
+	if (!expectedHex) return false;
+	const info = readStoredAccountInfo(expectedHex);
+	if (hasKeyForOtherAccount(info, expectedHex)) return true;
+	if (info.signerType === "nip-07" || typeof info.nsec === "string") return false;
+	return hasKeyForOtherAccount(getNamespacedAccountInfo(useTokenState.getState().authContext), expectedHex);
 }
 
 /** What to tell the person when chat has no signer. Shared by Messages, room chat and attachments. */
@@ -205,6 +262,8 @@ export function signerUnavailableMessage(reason: ChatSignerUnavailableReason): s
 			return "Your Nostr extension is too old for encrypted chat. Update it; it needs NIP-44 support.";
 		case "EXTENSION_WRONG_ACCOUNT":
 			return "Your Nostr extension is set to a different account than the one signed in here. Switch it back, then reload the page.";
+		case "ACCOUNT_MISMATCH":
+			return "Your saved chat key doesn't match the account signed in here. Sign out and sign in again to reconnect chat.";
 		case "INVALID_NSEC":
 			return "Your saved private key couldn't be read. Sign out and sign in again.";
 		case "DISABLED":
@@ -225,10 +284,16 @@ export async function requireChatSigner(): Promise<ChatSigner> {
  * already set up this session. For logout, which must never wait on a prompt or a locked extension.
  */
 export function currentChatSigner(): ChatSigner | null {
-	const info = getNamespacedAccountInfo();
-	if (info.signerType === "nip-07") return activeExtensionSigner;
+	const expectedHex = sessionPubkeyHex();
+	const info = readStoredAccountInfo(expectedHex);
+	if (info.signerType === "nip-07") {
+		if (!activeExtensionSigner) return null;
+		return expectedHex && activeExtensionSigner.pubkeyHex !== expectedHex ? null : activeExtensionSigner;
+	}
 	const secretKey = decodeNsec(info.nsec);
-	return secretKey ? secretKeySigner(secretKey) : null;
+	if (!secretKey) return null;
+	if (expectedHex && getPublicKey(secretKey) !== expectedHex) return null;
+	return secretKeySigner(secretKey);
 }
 
 /** Why encrypted chat can't run, for a chat line error code (or null when there is none). */

@@ -25,6 +25,7 @@
 import init, { MlsEngine as WasmMlsEngine } from "../../mls-wasm-pkg/mls_wasm.js";
 import type { EncryptedAttachment as WasmEncryptedAttachment } from "../../mls-wasm-pkg/mls_wasm.js";
 import wasmUrl from "../../mls-wasm-pkg/mls_wasm_bg.wasm?url";
+import { ensureServerClock, onServerTime, withServerTime } from "./serverClock";
 import { groupNameForKind, type MlsGroupKind } from "./mlsGroupKind";
 
 /**
@@ -238,11 +239,17 @@ export function assertWasmUpToDate(proto: object = WasmMlsEngine.prototype): voi
  * empty — the reload/persistence path (AD-65 M2).
  */
 export async function createEngine(pubkeyHex: string, snapshotHex?: string, deviceId?: string): Promise<MlsSession> {
-  await ensureInit();
+  // Measured here, not only when a key is published or an invitation arrives: reopening an existing
+  // conversation does neither, and that page then stamped every message with its own clock.
+  await Promise.all([ensureInit(), ensureServerClock()]);
   assertWasmUpToDate();
-  const inner = snapshotHex
-    ? WasmMlsEngine.createForPubkeyWithSnapshot(pubkeyHex, snapshotHex)
-    : WasmMlsEngine.createForPubkey(pubkeyHex);
+  // A device clock minutes or hours off made the engine's key and message checks refuse the other
+  // side. See withServerTime; the test in mlsEngineServerTime.test.ts guards its one assumption.
+  const inner = onServerTime(
+    withServerTime(() =>
+      snapshotHex ? WasmMlsEngine.createForPubkeyWithSnapshot(pubkeyHex, snapshotHex) : WasmMlsEngine.createForPubkey(pubkeyHex),
+    ),
+  );
   if (deviceId) {
     inner.setDeviceId(deviceId);
   }

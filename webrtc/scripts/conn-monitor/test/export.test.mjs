@@ -89,6 +89,34 @@ test('json_still_collapses_each_pair_in_a_three_person_call', () => {
   assert.deepEqual(j.lines.map((l) => l.repeatCount), [3, 3]);
 });
 
+test('json_carries_chat_lines_and_chat_summary_without_names', () => {
+  const s = createState();
+  for (const l of [F.REGISTER_A, F.REGISTER_B, F.CONN_B_DEVICE, F.CHAT_A_HEAD_ONLY, F.CHAT_A_CONFIRMING, F.CHAT_B_STUCK]) apply(s, parseLine(l));
+  const call = snapshot(s).calls[0];
+  const out = exportJson('22', 'all', null, call.lines, call);
+  assert.ok(!out.includes('Juan') && !out.includes('Maria'));
+  const j = JSON.parse(out);
+  assert.equal(j.lines.filter((l) => l.text.startsWith('[chat] ')).length, 3);
+  assert.equal(j.summary.chatStuck, 1);
+  const ba = j.summary.chat.find((c) => c.from === '9c1e77ab');
+  assert.deepEqual(ba, { from: '9c1e77ab', to: 'b0aa1111', at: '2026-11-25T03:08:10.000000Z', stage: 'awaiting-invite', verdict: 'awaiting-invite', forS: 63, err: 'mls-handshake-timeout', staleInvites: 2 });
+  const a = j.summary.participants.find((p) => p.peer === 'b0aa1111');
+  assert.equal(a.clockS, -243);
+  assert.equal(a.signer, 'ok');
+  assert.equal(j.summary.participants.find((p) => p.peer === '9c1e77ab').device, 'phone');
+  assert.ok(j.summary.activity.some((x) => x.kind === 'chat' && x.state === 'stuck'));
+});
+
+test('json_collapses_chat_and_conn_heartbeats_of_one_pair_separately', () => {
+  const at = (line, ts, t) => line.replace(/^\S+/, ts).replace(/t=\S+/, t).replace('trigger=change', 'trigger=periodic');
+  const ticks = [['2026-11-25T03:10:00.000000Z', 't=8m00s'], ['2026-11-25T03:15:00.000000Z', 't=13m00s'], ['2026-11-25T03:20:00.000000Z', 't=18m00s']];
+  const s = createState();
+  for (const [ts, t] of ticks) for (const l of [F.CONN_A_CONNECTED, F.CHAT_A_OPEN]) apply(s, parseLine(at(l, ts, t)));
+  const j = JSON.parse(exportJson('22', 'all', null, snapshot(s).calls[0].lines));
+  assert.equal(j.lines.length, 2);
+  assert.deepEqual(j.lines.map((l) => l.repeatCount), [3, 3]);
+});
+
 test('file_name_reflects_scope_and_filter', () => {
   assert.equal(fileName('22', null, 'all', 'txt'), 'conn-room22.txt');
   assert.equal(fileName('22', '9c1e77ab|b0aa1111', 'warn', 'json'), 'conn-room22-9c1e77ab-b0aa1111-warnings.json');

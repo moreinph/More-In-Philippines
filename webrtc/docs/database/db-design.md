@@ -1,7 +1,7 @@
 # Database structure
 
 The PostgreSQL schema as it stands, table by table. Last checked against the database on
-2026-12-15, after `db/migrations/149_calendar_write_targets.sql` (146 checked on 2026-12-10).
+2026-12-17, after `db/migrations/151_payment_watcher.sql` (146 checked on 2026-12-10).
 
 The source of truth is `webrtc/db/schema.sql` with every `db/migrations/*.sql` replayed on top, in
 the order `webrtc/scripts/deploy-migrate.sh` uses (`sort -V`). To re-check this document after a
@@ -798,6 +798,7 @@ requests all hang off it rather than re-deriving the relationship each their own
 | attorney_confirmed | boolean | NOT NULL | false |
 | reserved_until | timestamptz | | |
 | matter_id | bigint | | |
+| lapsed_at | timestamptz | | |
 
 - PRIMARY KEY (id)
 - CHECK: status IN ('booked','unavailable','cancelled','pending')
@@ -823,6 +824,10 @@ requests all hang off it rather than re-deriving the relationship each their own
 > does a slot that is not yet `booked`. It is set automatically when the slot becomes `booked`
 > for a client (trigger `trg_booking_attach_matter`), which attaches it to that client's open
 > matter with the lawyer or opens one.
+
+> Note: `lapsed_at` (migration 151) is set by the hold sweeper when it cancels a hold that ran out
+> unpaid, so the client's card reads "Expired · not paid" rather than "Cancelled". `reason` can't
+> carry it: the client's screens show `reason` as the booking's subject.
 
 > Note: payment-rail settlement fields live in `slot_payments` below, not here — they are
 > mutually exclusive per row (only one or two are ever non-NULL, depending on which payment rail
@@ -931,7 +936,8 @@ two statuses or the watch columns any more. They stay until a later migration dr
   'settled','cancelled','needs_client_destination','awaiting_original_confirmation','marked_paid',
   'confirming')
 - CHECK: original_rail IN ('lightning','onchain')
-- CHECK: cancelled_by IN ('client','lawyer')
+- CHECK `rr_cancelled_by_check`: cancelled_by IN ('client','lawyer','system') — 'system' (migration
+  151) is a refund the paywall's XBTPay watcher opened for a payment that arrived but couldn't book
 - UNIQUE partial INDEX `ux_rr_one_open_per_slot` ON (slot_id) WHERE status <> 'cancelled'
 - INDEX `idx_refund_requests_chain_watch` ON (status) WHERE status IN ('pending','marked_paid','confirming')
 - FOREIGN KEY (slot_id) → lawyer_time_slots(id) ON DELETE CASCADE
@@ -1087,7 +1093,7 @@ into the shared Y.js editor by the in-session document picker.
 > never moves it — the attorney portal's expiry countdown reads this to show which approved
 > forms still need saving before the retention sweep clears `form_data`.
 
-## **`calendar_sources`** - a lawyer's existing calendar, connected by link
+## **`calendar_sources`** - a user's existing calendar, connected by link
 | Column | Type | Nullable | Default |
 |---|---|---|---|
 | id | bigint | NOT NULL | nextval(seq) |
@@ -1107,7 +1113,7 @@ into the shared Y.js editor by the in-session document picker.
 | created_at | timestamptz | NOT NULL | now() |
 
 - PRIMARY KEY (id);
-- FOREIGN KEY (lawyer_id) → lawyer_profiles(user_id) ON DELETE CASCADE
+- FOREIGN KEY (lawyer_id) → users(id) ON DELETE CASCADE
 - CHECK `calendar_sources_kind_check`: kind is 'ics', 'csv' or 'json' (the reader the worker uses)
 - CHECK `calendar_sources_detail_check`: detail_level is 'busy' or 'full'
 - CHECK `calendar_sources_label_check`: label is 1 to 60 characters
@@ -1126,6 +1132,11 @@ into the shared Y.js editor by the in-session document picker.
 > last good blocks and records a short `last_error` code, never text from the source.
 > `last_attempt_at` is set when the worker claims a source, which is also how two replicas avoid
 > fetching the same one.
+>
+> `lawyer_id` is the owning user. It was a lawyer profile until migration 150; a Host or paralegal
+> can now connect a calendar too, shown to them alone in their Calendar tab and never on a
+> booking page. The column keeps its name so the previous image still runs. The worker reads
+> only sources whose owner is a lawyer, host or paralegal.
 
 ## **`external_blocks`** - busy time read from a lawyer's calendar source
 | Column | Type | Nullable | Default |
@@ -1597,6 +1608,7 @@ a fact about any individual invoice.
 | bridge_cltv_delta | integer | | |
 | bridge_status | text | | |
 | settled_at | timestamptz | | |
+| resolution | text | | |
 
 - PRIMARY KEY (id)
 - UNIQUE (btcpay_invoice_id)
@@ -1619,6 +1631,14 @@ a fact about any individual invoice.
 - UNIQUE INDEX `btcpay_onchain_payments_payment_hash_key` on (payment_hash) WHERE payment_hash IS
   NOT NULL
 - INDEX `ix_btcpay_onchain_payments_bridge_open` on (id) WHERE bridge_status IN ('quoted', 'funded')
+- CHECK `btcpay_onchain_payments_resolution_check`: resolution IS NULL OR IN ('booked', 'stray', 'dead')
+- INDEX `ix_btcpay_onchain_payments_xbtpay_open` on (created_at) WHERE resolution IS NULL AND
+  watch_status IS NULL AND bolt12_invoice IS NULL AND bridge_status IS NULL — the XBTPay watcher's scan
+
+> Note: `resolution` (migration 151) is what the paywall's XBTPay watcher concluded about an
+> XBTPay row, so it stops asking XBTPay: `booked` (it or the client's tab booked the held slot),
+> `stray` (money arrived that couldn't book; a refund was opened for the client), `dead` (nothing
+> arrived within 7 days). Static, Lightning offer and bridge rows keep it NULL.
 
 > Note: BTCPay rows have a btcpay_invoice_id and leave watch_status NULL. Static-address rows
 > (migration 125) have no invoice: the paywall's watcher matches a payment to the lawyer's own
@@ -1638,6 +1658,30 @@ a fact about any individual invoice.
 > by the bridge while the lawyer's XBT invoice is still unpaid; 'refunded' means the bridge gave the
 > client's BTC back (lawyer's node offline). watch_status stays NULL so the static watcher never
 > scans them, and forwarded is TRUE for the same reason as static rows.
+
+## **`unmatched_payments`** — payments to a lawyer's static address that matched no request.
+
+| Column | Type | Nullable | Default |
+|---|---|---|---|
+| id | bigint | NOT NULL | nextval('unmatched_payments_id_seq') |
+| lawyer_id | integer | NOT NULL | |
+| address | text | NOT NULL | |
+| txid | text | NOT NULL | |
+| vout | integer | NOT NULL | |
+| amount_sats | bigint | NOT NULL | |
+| height | integer | | |
+| seen_at | timestamptz | NOT NULL | now() |
+
+- PRIMARY KEY (id)
+- UNIQUE (txid, vout)
+- FOREIGN KEY (lawyer_id) → users(id) ON DELETE CASCADE
+- INDEX `ix_unmatched_payments_lawyer` on (lawyer_id, seen_at DESC)
+
+> Note: migration 151 (sweep F10). The paywall's static watcher records a confirmed output to a
+> watched address that no open request claims: a wrong amount, or a payment after its request
+> lapsed. Nothing says who sent it, so it goes to the lawyer only (a `payment_unmatched`
+> notification and a "Matched no booking" row in the Gain payment log); outputs a payment row
+> already owns are never recorded. Only watched while the address has an open request.
 
 ## **`pro_bono_codes`** / **`pro_bono_monthly_usage`** — pro-bono code issuance and usage-cap
 tracking.

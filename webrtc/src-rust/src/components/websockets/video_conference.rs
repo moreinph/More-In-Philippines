@@ -1,4 +1,5 @@
 //! Keeps a video call's shared state in step: who is in, the lobby, raised hands, the shown file.
+//! A client who paid is let in by the server and the lawyer is told; anyone else is turned away.
 //! This runs when the user joins or leaves a call, knocks, is let in, shares a screen, or presents
 //! or stops a file; problems look like being stuck in the lobby, others not seeing a shared file,
 //! or a stuck presentation.
@@ -18,11 +19,13 @@ use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
 use super::audio_health::{self, AudioHealthTotals, LineCtx};
+use super::chat_report;
 use super::conn_report::{self, ConnReport};
 use crate::components::authentication::global_auth::decode_access_token;
 use crate::components::authentication::room_auth::{
-    account_is_active, booking_ends_at, clear_room_admissions, has_live_admission,
-    record_admission, room_access, RoomAccess,
+    account_is_active, booking_ends_at, clear_room_admissions, current_paid_booking,
+    has_live_admission, other_account_admissions, paid_lock, record_admission, room_access,
+    RoomAccess,
 };
 use crate::components::errors::ApiError;
 use crate::components::services::notifications::{
@@ -41,6 +44,9 @@ use crate::components::services::session_document_lifecycle::withdraw_ended_sess
 pub struct RoomParticipant {
     pub display_name: String,
     pub npub: Option<String>,
+    /// The authenticated account, from the socket's token. Lets a paid booking tell "another
+    /// client is still in the call" from the same client on a second device.
+    pub user_id: i32,
 }
 
 /// Actor that manages WebSocket sessions and room memberships.
@@ -72,6 +78,9 @@ pub struct WebSocketManager {
     rooms: Arc<Mutex<HashMap<String, HashMap<String, RoomParticipant>>>>,
     /// Peers waiting in the lobby, keyed by peer id.
     pending: Arc<Mutex<HashMap<String, PendingPeer>>>,
+    /// Paid clients waiting for the earlier call in their lawyer's room to end, keyed by peer
+    /// id. Never shown to the lawyer as a knock: ending that call lets them in by itself.
+    paid_waiting: Arc<Mutex<HashMap<String, PendingPeer>>>,
     /// Host (admin/lawyer) peer ID per room. Used to detect host absence and authorize end-session.
     host_peers: Arc<Mutex<HashMap<String, String>>>,
     /// Active screen shares per room: room_id → (sharer peer id, raw screen-share-start JSON).
@@ -151,6 +160,7 @@ impl WebSocketManager {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             rooms: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            paid_waiting: Arc::new(Mutex::new(HashMap::new())),
             host_peers: Arc::new(Mutex::new(HashMap::new())),
             screen_shares: Arc::new(Mutex::new(HashMap::new())),
             recordings: Arc::new(Mutex::new(HashMap::new())),
@@ -371,7 +381,219 @@ impl WebSocketManager {
     /// two cannot drift into ending sessions differently. Authorization is the caller's
     /// job — the `EndSession` handler checks the sender is the host; the sweep has no
     /// sender to check, since it fires precisely because the host is gone.
+    /// The room's members whose sockets are still open. PeerJS mints a fresh id on every
+    /// reconnect, so the map also holds entries whose socket closed long ago.
+    fn live_peers(&self, room_id: &str) -> Vec<(String, RoomParticipant)> {
+        let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        rooms
+            .get(room_id)
+            .map(|r| {
+                r.iter()
+                    .filter(|(peer_id, _)| {
+                        sessions
+                            .get(*peer_id)
+                            .map(|addr| addr.connected())
+                            .unwrap_or(false)
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A paid client knocked and the room is not full. Nobody else in the call: look for a
+    /// leftover admission of another account, then decide. Someone else still in it: wait.
+    fn paid_knock(
+        &self,
+        msg: KnockSession,
+        live_peers: &[(String, RoomParticipant)],
+        ctx: &mut Context<Self>,
+    ) {
+        let peer = PendingPeer {
+            addr: msg.addr,
+            admit_addr: msg.admit_addr,
+            display_name: msg.display_name,
+            room_id: msg.room_id,
+            user_id: msg.user_id,
+        };
+        if other_client_live(live_peers, parse_room_id(&peer.room_id), peer.user_id) {
+            self.paid_client_waits(msg.id, peer);
+            return;
+        }
+        let Some(room_id) = parse_room_id(&peer.room_id) else {
+            return;
+        };
+        let pool = self.db_pool.clone();
+        let manager = ctx.address();
+        let peer_id = msg.id;
+        actix::spawn(async move {
+            // Unknown counts as stale: ending a session nobody is in costs nothing, while
+            // admitting into one that still holds another client would show them its notes.
+            let stale_admissions = other_account_admissions(&pool, room_id, peer.user_id)
+                .await
+                .unwrap_or_else(|e| {
+                    error!(error = ?e, room_id, "[lobby] leftover admission lookup failed");
+                    true
+                });
+            manager.do_send(PaidAdmitDecision {
+                peer_id,
+                peer,
+                stale_admissions,
+            });
+        });
+    }
+
+    fn paid_client_waits(&self, peer_id: String, peer: PendingPeer) {
+        info!(
+            peer_id,
+            room_id = peer.room_id,
+            user_id = peer.user_id,
+            "[lobby] paid client waits for the earlier call to end"
+        );
+        let _ = peer.addr.try_send(WebRTCMessage {
+            from: "server".to_string(),
+            to: Some(peer_id.clone()),
+            room_id: peer.room_id.clone(),
+            content: json!({ "type": "paid-wait" }).to_string(),
+        });
+        self.tell_lawyer_of_paid_client(&peer, true);
+        self.paid_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(peer_id, peer);
+    }
+
+    /// The server lets a paid client in, so the lawyer is told instead of asked: in the call
+    /// if they are in it, by the bell otherwise.
+    fn tell_lawyer_of_paid_client(&self, peer: &PendingPeer, waiting: bool) {
+        let host_peer = self
+            .host_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&peer.room_id)
+            .cloned();
+        let host_addr = host_peer.as_ref().and_then(|id| {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(id)
+                .filter(|addr| addr.connected())
+                .cloned()
+        });
+        if let (Some(host_id), Some(addr)) = (host_peer, host_addr) {
+            let kind = if waiting {
+                "paid-client-waiting"
+            } else {
+                "paid-client-arriving"
+            };
+            let _ = addr.try_send(WebRTCMessage {
+                from: "server".to_string(),
+                to: Some(host_id),
+                room_id: peer.room_id.clone(),
+                content: json!({
+                    "type": kind,
+                    "displayName": peer.display_name,
+                    "userId": peer.user_id,
+                })
+                .to_string(),
+            });
+            return;
+        }
+        let Some(lawyer_id) = parse_room_id(&peer.room_id) else {
+            return;
+        };
+        let pool = self.db_pool.clone();
+        let (client_id, name) = (peer.user_id, peer.display_name.clone());
+        actix::spawn(async move {
+            if let Err(e) =
+                notify_lawyer_of_paid_client(&pool, lawyer_id, client_id, &name, waiting).await
+            {
+                error!(error = ?e, lawyer_id, "[lobby] failed to notify the lawyer of a paid client");
+            }
+        });
+    }
+
+    /// The lawyer's Admit. A walk-in who knocked before a paid booking's window opened may
+    /// still be waiting when it does; the paid booking wins, and they are told it is private.
+    ///
+    /// Persisting the admission is what lets an admitted walk-in, who has no booking, reach the
+    /// room's Yjs documents (authorized out of process by yjs-server.cjs), and it survives a
+    /// reconnect. Best-effort: a failure degrades to "they must knock again", and so does a
+    /// failed lock lookup, which admits as before rather than stranding the client.
+    fn admit_unless_paid_lock(&self, peer_id: String, peer: PendingPeer) {
+        let Some(room_id) = parse_room_id(&peer.room_id) else {
+            let _ = peer.admit_addr.try_send(LobbyAdmitted { peer_id });
+            return;
+        };
+        let pool = self.db_pool.clone();
+        actix::spawn(async move {
+            let locked = paid_lock(&pool, room_id, peer.user_id)
+                .await
+                .unwrap_or_else(|e| {
+                    error!(error = ?e, room_id, "[lobby] paid lock lookup failed; admitting");
+                    false
+                });
+            if locked {
+                info!(
+                    peer_id,
+                    room_id, "[lobby] admit refused: another client's paid consultation"
+                );
+                let _ = peer.addr.try_send(WebRTCMessage {
+                    from: "server".to_string(),
+                    to: Some(peer_id),
+                    room_id: peer.room_id,
+                    content: json!({ "type": "private-session" }).to_string(),
+                });
+                return;
+            }
+            // Only signal the client. Registration happens when they send `join` afterward,
+            // which the socket accepts only once it has handled LobbyAdmitted.
+            if peer
+                .admit_addr
+                .try_send(LobbyAdmitted {
+                    peer_id: peer_id.clone(),
+                })
+                .is_err()
+            {
+                warn!(
+                    peer_id,
+                    room_id, "[lobby] pending peer's socket is gone; admit not delivered"
+                );
+            }
+            if let Err(e) = record_admission(&pool, room_id, peer.user_id).await {
+                error!(error = ?e, room_id, user_id = peer.user_id, "[lobby] failed to record admission");
+            }
+        });
+    }
+
     fn end_session_for_room(&self, room_id: &str, source: &str) {
+        self.end_session_for_room_then(room_id, source, Vec::new());
+    }
+
+    /// Ends the session, then lets in `admit_after` plus every paid client waiting for it, into
+    /// the fresh session. They are admitted inside the same task that clears the old
+    /// admissions and bumps the epoch, after both: run beside them, the clear could delete the
+    /// new admission, or the admission could land on the old epoch.
+    fn end_session_for_room_then(
+        &self,
+        room_id: &str,
+        source: &str,
+        mut admit_after: Vec<(String, PendingPeer)>,
+    ) {
+        {
+            let mut waiting = self.paid_waiting.lock().unwrap_or_else(|p| p.into_inner());
+            let ids: Vec<String> = waiting
+                .iter()
+                .filter(|(_, p)| p.room_id == room_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                if let Some(peer) = waiting.remove(&id) {
+                    admit_after.push((id, peer));
+                }
+            }
+        }
         if let Some(id) = parse_room_id(room_id) {
             let pool = self.db_pool.clone();
             actix::spawn(async move {
@@ -379,9 +601,6 @@ impl WebSocketManager {
                     crate::components::api::guest_links::close_room_guest_links(&pool, id).await
                 {
                     error!(error = ?e, room_id = id, "[session] failed to close guest links");
-                }
-                if let Err(e) = clear_room_admissions(&pool, id).await {
-                    error!(error = ?e, room_id = id, "[session] failed to clear admissions");
                 }
             });
         }
@@ -469,6 +688,9 @@ impl WebSocketManager {
         actix::spawn(async move {
             let mut epoch_bumped = false;
             if let Some(id) = room_id_i32 {
+                if let Err(e) = clear_room_admissions(&pool, id).await {
+                    error!(error = ?e, room_id = id, "[session] failed to clear admissions");
+                }
                 match sqlx::query!(
                     "UPDATE rooms SET session_epoch = session_epoch + 1 WHERE room_id = $1",
                     id
@@ -502,6 +724,35 @@ impl WebSocketManager {
             if epoch_bumped {
                 if let Some(id) = room_id_i32 {
                     withdraw_ended_session(&pool, id).await;
+                }
+            }
+
+            // The lawyer was just sent out of the call, so the bell is their only sign. Admitted
+            // even after a failed bump, like the session ending anyway: a paid client stranded
+            // outside a room nobody is in would be worse.
+            if let Some(id) = room_id_i32 {
+                for (peer_id, peer) in admit_after {
+                    if let Err(e) = record_admission(&pool, id, peer.user_id).await {
+                        error!(error = ?e, room_id = id, user_id = peer.user_id, "[lobby] failed to record paid admission");
+                    }
+                    if let Err(e) = notify_lawyer_of_paid_client(
+                        &pool,
+                        id,
+                        peer.user_id,
+                        &peer.display_name,
+                        false,
+                    )
+                    .await
+                    {
+                        error!(error = ?e, room_id = id, "[lobby] failed to notify the lawyer of a paid client");
+                    }
+                    info!(
+                        peer_id,
+                        room_id = id,
+                        user_id = peer.user_id,
+                        "[lobby] paid client let in after the earlier session ended"
+                    );
+                    let _ = peer.admit_addr.try_send(LobbyAdmitted { peer_id });
                 }
             }
         });
@@ -774,6 +1025,12 @@ pub struct WebSocketSession {
     /// page load knocks) lets it straight back in, so a refresh does not make the lawyer admit
     /// it twice. A booked client never admitted is `admitted` but not this, and still knocks.
     readmit: bool,
+    /// This account is the client of the paid booking open in the room now. Its knock is
+    /// answered by the server, never put to the lawyer.
+    paid_client: bool,
+    /// A paid booking for someone else is open in the room now and this account was not in
+    /// the earlier call, so its knock is refused outright.
+    private_locked: bool,
     /// End of the booking this socket entered on, looked up at upgrade (`booking_ends_at`).
     /// Sets the session clock: the host's starts it, a client's switches a walk-in clock.
     booking_ends_at: Option<DateTime<Utc>>,
@@ -785,7 +1042,66 @@ pub struct WebSocketSession {
     joined_at: Option<Instant>,
     last_audio_health: Option<Instant>,
     last_conn_report: Option<Instant>,
+    last_chat_report: Option<Instant>,
     audio_totals: AudioHealthTotals,
+}
+
+/// What a knock on this socket does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KnockRoute {
+    /// Admitted earlier in this meeting: straight back in.
+    Readmit,
+    /// Another client's paid booking is open: refused, the lawyer never hears of it.
+    Private,
+    /// This client's paid booking is open: the server lets them in.
+    Paid,
+    /// Everyone else: the lobby, for the lawyer to Admit or Deny.
+    Lobby,
+}
+
+fn knock_route(readmit: bool, private_locked: bool, paid_client: bool) -> KnockRoute {
+    if readmit {
+        KnockRoute::Readmit
+    } else if private_locked {
+        KnockRoute::Private
+    } else if paid_client {
+        KnockRoute::Paid
+    } else {
+        KnockRoute::Lobby
+    }
+}
+
+/// What the server does with a paid client's knock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaidKnockDecision {
+    /// The earlier client is still in the call, which keeps its time; the paid client waits
+    /// and is let in when it ends.
+    Wait,
+    /// Nobody else is in the call but the session still holds another account's admission:
+    /// end it first, so the paid client does not inherit that client's notes and chat.
+    EndThenAdmit,
+    Admit,
+}
+
+fn paid_knock_decision(other_client_live: bool, stale_admissions: bool) -> PaidKnockDecision {
+    if other_client_live {
+        PaidKnockDecision::Wait
+    } else if stale_admissions {
+        PaidKnockDecision::EndThenAdmit
+    } else {
+        PaidKnockDecision::Admit
+    }
+}
+
+/// Whether anyone but the lawyer and this client's own devices is in the call.
+fn other_client_live(
+    live_peers: &[(String, RoomParticipant)],
+    lawyer_id: Option<i32>,
+    user_id: i32,
+) -> bool {
+    live_peers
+        .iter()
+        .any(|(_, p)| p.user_id != user_id && Some(p.user_id) != lawyer_id)
 }
 
 /// Whether an authenticated account owns the room it is connected to.
@@ -908,6 +1224,36 @@ impl WebSocketSession {
         });
     }
 
+    /// Logs one participant's chat-line report. The clock offset is measured here, against the
+    /// server's clock, because a browser cannot tell that its own clock is wrong.
+    fn log_chat_report(&mut self, text: &str) {
+        if !audio_health::accept_report(&mut self.last_chat_report, Instant::now()) {
+            return;
+        }
+        let Some(report) = chat_report::parse_chat_report(text) else {
+            warn!(room_id = self.room_id, "[chat] rejected a malformed report");
+            return;
+        };
+        let server_now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let t_ms = self.since_join_ms();
+        let (peer, side) = self.audio_line_ctx();
+        let ctx = LineCtx {
+            room: &self.room_id,
+            side,
+            role: &self.role,
+            peer: &peer,
+        };
+        for line in chat_report::format_chat_lines(&report, &ctx, t_ms, server_now_ms) {
+            if line.warn {
+                warn!("{}", line.text);
+            } else {
+                info!("{}", line.text);
+            }
+        }
+    }
+
     /// Room signals are only accepted from a socket whose `join` was accepted. Logs the refusal
     /// so a client stuck sending state from the lobby is visible rather than silently dropped.
     fn require_joined(&self, msg_type: &str) -> bool {
@@ -985,6 +1331,8 @@ pub struct RegisterSession {
     pub npub: Option<String>,
     /// End of the joiner's booking, from the socket's upgrade-time lookup.
     pub booking_ends_at: Option<DateTime<Utc>>,
+    /// The joiner's account, from the socket's token.
+    pub user_id: i32,
 }
 
 /// Actix message: admin requests to end the session for all participants.
@@ -1019,6 +1367,19 @@ pub struct KnockSession {
     pub user_id: i32,
     /// The knocking socket, for delivering an Admit. See [`LobbyAdmitted`].
     pub admit_addr: Recipient<LobbyAdmitted>,
+    /// The knocker is the client of the paid booking open in this room now: the server lets
+    /// them in itself, and the lawyer is told rather than asked.
+    pub paid: bool,
+}
+
+/// Actix message: the server checked whether the room's current session still holds another
+/// account's admission, for a paid client whose knock found nobody else in the call.
+#[derive(Message)]
+#[rtype(result = "()")]
+struct PaidAdmitDecision {
+    peer_id: String,
+    peer: PendingPeer,
+    stale_admissions: bool,
 }
 
 /// Actix message: the host admitted this socket from the lobby.
@@ -1340,6 +1701,7 @@ impl Handler<RegisterSession> for WebSocketManager {
                 RoomParticipant {
                     display_name: msg.display_name.clone(),
                     npub: msg.npub.clone(),
+                    user_id: msg.user_id,
                 },
             )
             .is_none();
@@ -1829,6 +2191,10 @@ impl Handler<UnregisterSession> for WebSocketManager {
             let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
             pending.remove(&msg.id).is_some()
         };
+        self.paid_waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&msg.id);
 
         if was_pending {
             let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
@@ -1981,7 +2347,7 @@ impl Handler<UnregisterSession> for WebSocketManager {
 impl Handler<KnockSession> for WebSocketManager {
     type Result = ();
 
-    fn handle(&mut self, msg: KnockSession, _: &mut Self::Context) {
+    fn handle(&mut self, msg: KnockSession, ctx: &mut Self::Context) {
         info!(
             peer_id = msg.id,
             room_id = msg.room_id,
@@ -1999,24 +2365,7 @@ impl Handler<KnockSession> for WebSocketManager {
         // moves the occupancy counter, and a knock — which may yet be denied — is the wrong
         // place to do either. This only declines to count the dead; the next register still
         // removes them.
-        let existing_peers: Vec<(String, RoomParticipant)> = {
-            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            let rooms = self.rooms.lock().unwrap_or_else(|p| p.into_inner());
-            rooms
-                .get(&msg.room_id)
-                .map(|r| {
-                    r.iter()
-                        .filter(|(peer_id, _)| {
-                            sessions
-                                .get(*peer_id)
-                                .map(|addr| addr.connected())
-                                .unwrap_or(false)
-                        })
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+        let existing_peers = self.live_peers(&msg.room_id);
 
         // Room at capacity — reject immediately. Don't queue in pending or notify the lawyer.
         if existing_peers.len() >= MAX_ROOM_USERS {
@@ -2033,6 +2382,11 @@ impl Handler<KnockSession> for WebSocketManager {
                     serde_json::json!({ "type": "room-full", "message": "This session is full." })
                         .to_string(),
             });
+            return;
+        }
+
+        if msg.paid {
+            self.paid_knock(msg, &existing_peers, ctx);
             return;
         }
 
@@ -2108,6 +2462,54 @@ impl Handler<KnockSession> for WebSocketManager {
     }
 }
 
+impl Handler<PaidAdmitDecision> for WebSocketManager {
+    type Result = ();
+
+    fn handle(&mut self, msg: PaidAdmitDecision, _: &mut Self::Context) {
+        // Looked at again: someone may have joined while the lookup ran.
+        let live = self.live_peers(&msg.peer.room_id);
+        let other_live =
+            other_client_live(&live, parse_room_id(&msg.peer.room_id), msg.peer.user_id);
+        match paid_knock_decision(other_live, msg.stale_admissions) {
+            PaidKnockDecision::Wait => self.paid_client_waits(msg.peer_id, msg.peer),
+            PaidKnockDecision::EndThenAdmit => {
+                info!(
+                    peer_id = msg.peer_id,
+                    room_id = msg.peer.room_id,
+                    "[lobby] ending the earlier session before letting the paid client in"
+                );
+                let room_id = msg.peer.room_id.clone();
+                self.end_session_for_room_then(
+                    &room_id,
+                    "paid-booking-start",
+                    vec![(msg.peer_id, msg.peer)],
+                );
+            }
+            PaidKnockDecision::Admit => {
+                if let Some(room_id) = parse_room_id(&msg.peer.room_id) {
+                    let pool = self.db_pool.clone();
+                    let user_id = msg.peer.user_id;
+                    actix::spawn(async move {
+                        if let Err(e) = record_admission(&pool, room_id, user_id).await {
+                            error!(error = ?e, room_id, user_id, "[lobby] failed to record paid admission");
+                        }
+                    });
+                }
+                self.tell_lawyer_of_paid_client(&msg.peer, false);
+                info!(
+                    peer_id = msg.peer_id,
+                    room_id = msg.peer.room_id,
+                    user_id = msg.peer.user_id,
+                    "[lobby] paid client let in by the server"
+                );
+                let _ = msg.peer.admit_addr.try_send(LobbyAdmitted {
+                    peer_id: msg.peer_id,
+                });
+            }
+        }
+    }
+}
+
 impl Handler<AdmitOrDeny> for WebSocketManager {
     type Result = ();
 
@@ -2146,52 +2548,25 @@ impl Handler<AdmitOrDeny> for WebSocketManager {
             );
             return;
         };
-        // Persist the host's decision. This is what lets an admitted walk-in — someone with
-        // no booking at all — reach the room's Yjs documents, which are authorized out of
-        // process by yjs-server.cjs and so cannot see this actor's in-memory lobby state.
-        // It also survives a reconnect, so a client whose call outlives the booking grace
-        // window is not dropped on the next network flip.
-        //
-        // Best-effort: a failure here degrades to "they must knock again", which is
-        // recoverable, whereas failing the admit signal would strand them in the lobby.
         if msg.admit {
-            if let Some(room_id_i32) = parse_room_id(&msg.room_id) {
-                let pool = self.db_pool.clone();
-                let user_id = peer.user_id;
-                actix::spawn(async move {
-                    if let Err(e) = record_admission(&pool, room_id_i32, user_id).await {
-                        error!(error = ?e, room_id = room_id_i32, user_id, "[lobby] failed to record admission");
-                    }
-                });
-            }
-        }
-
-        // Only signal the client. Registration happens when they send `join` afterward, which
-        // the socket accepts only once it has handled LobbyAdmitted — so an admit goes to the
-        // session actor itself, and it tells the client.
-        let delivered = if msg.admit {
-            peer.admit_addr
-                .try_send(LobbyAdmitted {
-                    peer_id: msg.target_id.clone(),
-                })
-                .is_ok()
+            self.admit_unless_paid_lock(msg.target_id.clone(), peer);
         } else {
-            peer.addr
+            let delivered = peer
+                .addr
                 .try_send(WebRTCMessage {
                     from: "server".to_string(),
                     to: Some(msg.target_id.clone()),
                     room_id: msg.room_id.clone(),
                     content: serde_json::json!({ "type": "denied" }).to_string(),
                 })
-                .is_ok()
-        };
-        if !delivered {
-            warn!(
-                target_id = msg.target_id,
-                room_id = msg.room_id,
-                admit = msg.admit,
-                "[lobby] pending peer's socket is gone; admit/deny not delivered"
-            );
+                .is_ok();
+            if !delivered {
+                warn!(
+                    target_id = msg.target_id,
+                    room_id = msg.room_id,
+                    "[lobby] pending peer's socket is gone; deny not delivered"
+                );
+            }
         }
 
         info!(
@@ -2622,9 +2997,12 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for WebSocketSession 
                     .and_then(|v| v["type"].as_str().map(|s| s.to_string()))
                     .unwrap_or_default();
 
-                // audio-health and conn-report are logged as their own formatted lines; the raw
-                // payload would repeat every report, and conn-report's carries full peer ids.
-                if msg_type != "audio-health" && msg_type != "conn-report" {
+                // These reports are logged as their own formatted lines; the raw payload would
+                // repeat every report, and conn-report's and chat-report's carry full peer ids.
+                if !matches!(
+                    msg_type.as_str(),
+                    "audio-health" | "conn-report" | "chat-report"
+                ) {
                     info!(payload = %text, "[ws] received text message");
                 }
 
@@ -2638,6 +3016,7 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for WebSocketSession 
                 match msg_type.as_str() {
                     "audio-health" => self.log_audio_health(&text),
                     "conn-report" => self.log_conn_report(&text),
+                    "chat-report" => self.log_chat_report(&text),
                     "join" => {
                         if let Ok(join) = serde_json::from_str::<JoinMessage>(&text) {
                             if join.room != self.room_id {
@@ -2695,6 +3074,7 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for WebSocketSession 
                                 },
                                 npub: join.npub,
                                 booking_ends_at: self.booking_ends_at,
+                                user_id: self.user_id,
                             });
                             if let Some(old) = replaced {
                                 self.manager.do_send(UnregisterSession {
@@ -2777,7 +3157,9 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for WebSocketSession 
                                 "[lobby] knock websocket message received"
                             );
                             self.id = Some(knock.peer_id.clone());
-                            if self.readmit {
+                            let route =
+                                knock_route(self.readmit, self.private_locked, self.paid_client);
+                            if route == KnockRoute::Readmit {
                                 info!(
                                     peer_id = knock.peer_id,
                                     room_id = self.room_id,
@@ -2787,6 +3169,16 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for WebSocketSession 
                                 ctx.text(json!({ "type": "admitted" }).to_string());
                                 return;
                             }
+                            if route == KnockRoute::Private {
+                                info!(
+                                    peer_id = knock.peer_id,
+                                    room_id = self.room_id,
+                                    user_id = self.user_id,
+                                    "[lobby] knock refused: another client's paid consultation"
+                                );
+                                ctx.text(json!({ "type": "private-session" }).to_string());
+                                return;
+                            }
                             self.manager.do_send(KnockSession {
                                 id: knock.peer_id,
                                 addr: ctx.address().recipient(),
@@ -2794,6 +3186,7 @@ impl StreamHandler<Result<ws::Message, ws::ProtocolError>> for WebSocketSession 
                                 display_name,
                                 user_id: self.user_id,
                                 admit_addr: ctx.address().recipient(),
+                                paid: route == KnockRoute::Paid,
                             });
                         }
                     }
@@ -3049,6 +3442,46 @@ async fn notify_lawyer_of_knock(
     .await
 }
 
+/// Body of the `room_paid_client` notification: the client's name, capped like a knock's, and
+/// whether they are waiting for the earlier call to end or already let in.
+fn room_paid_client_body(display_name: &str, waiting: bool) -> String {
+    let mut body: serde_json::Value =
+        serde_json::from_str(&room_knock_body(display_name)).unwrap_or_else(|_| json!({}));
+    body["waiting"] = json!(waiting);
+    body.to_string()
+}
+
+/// One notice per paid client; the upsert re-arms it with the new body as they go from
+/// waiting to let in. Same read-then-recreate rule as [`notify_lawyer_of_knock`].
+async fn notify_lawyer_of_paid_client(
+    pool: &PgPool,
+    lawyer_id: i32,
+    client_id: i32,
+    display_name: &str,
+    waiting: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM notifications
+         WHERE recipient_user_id = $1 AND notif_type = $2 AND reference_id = $3
+           AND read_at IS NOT NULL",
+    )
+    .bind(lawyer_id)
+    .bind(NotifType::RoomPaidClient.as_str())
+    .bind(client_id as i64)
+    .execute(pool)
+    .await?;
+    create_notification(
+        pool,
+        CreateNotificationParams {
+            recipient_user_id: lawyer_id,
+            notif_type: NotifType::RoomPaidClient,
+            body: Some(&room_paid_client_body(display_name, waiting)),
+            reference_id: Some(client_id as i64),
+        },
+    )
+    .await
+}
+
 #[derive(Message)]
 #[rtype(result = "usize")]
 pub struct GetRoomOccupancy {
@@ -3209,10 +3642,19 @@ pub async fn ws_index(
     // client's backoff retries it — it must never be read as "not admitted", which would bounce
     // a legitimate participant back into the lobby mid-call.
     let access = room_access(pool.get_ref(), &claims, room_id_i32).await?;
-    let admitted = access.allowed();
     let readmit = access == RoomAccess::Participant
         && has_live_admission(pool.get_ref(), room_id_i32, claims.user_id).await?;
-    let booking_ends_at = if admitted {
+    let paid = if access == RoomAccess::Host {
+        None
+    } else {
+        current_paid_booking(pool.get_ref(), room_id_i32).await?
+    };
+    let paid_client = paid.is_some_and(|p| p.client_id == claims.user_id);
+    let private_locked = paid.is_some() && !paid_client && !access.allowed();
+    // A paid client's booking already passes `room_access`, but the earlier client's call may
+    // still be running: it may `join` only once the server lets it in (`LobbyAdmitted`).
+    let admitted = access.allowed() && (!paid_client || readmit);
+    let booking_ends_at = if access.allowed() {
         let client = (access != RoomAccess::Host).then_some(claims.user_id);
         booking_ends_at(pool.get_ref(), room_id_i32, client).await?
     } else {
@@ -3236,11 +3678,14 @@ pub async fn ws_index(
             role: audio_health::token(&claims.role).to_string(),
             admitted,
             readmit,
+            paid_client,
+            private_locked,
             booking_ends_at,
             joined: false,
             joined_at: None,
             last_audio_health: None,
             last_conn_report: None,
+            last_chat_report: None,
             audio_totals: AudioHealthTotals::default(),
         },
         &req,
@@ -3508,6 +3953,7 @@ mod tests {
         /// touches `db_pool` -- so exercising it needs no live Postgres instance.
         fn test_manager() -> WebSocketManager {
             let pool = PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
                 .connect_lazy("postgres://user:pass@localhost/db")
                 .expect("lazy pool construction should never need a live connection");
             WebSocketManager::new(pool)
@@ -3731,6 +4177,7 @@ mod tests {
         /// which is the documented best-effort behaviour and irrelevant to delivery.
         fn manager_with_knock(probe: &Addr<Probe>) -> WebSocketManager {
             let pool = PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
                 .connect_lazy("postgres://user:pass@localhost/db")
                 .expect("lazy pool construction should never need a live connection");
             let mgr = WebSocketManager::new(pool);
@@ -3769,7 +4216,7 @@ mod tests {
             let mut mgr = manager_with_knock(&probe);
 
             decide(&mut mgr, true);
-            let seen = probe.send(Drain).await.unwrap();
+            let seen = seen_when(&probe, |s| !s.admitted.is_empty()).await;
 
             assert_eq!(seen.admitted, vec!["knocker".to_string()]);
             assert!(
@@ -3807,6 +4254,111 @@ mod tests {
             assert!(seen.admitted.is_empty());
             assert_eq!(seen.texts.len(), 1);
             assert!(seen.texts[0].contains("\"denied\""));
+        }
+
+        #[test]
+        fn a_knock_routes_by_the_socket_state() {
+            assert_eq!(knock_route(true, false, false), KnockRoute::Readmit);
+            assert_eq!(knock_route(true, false, true), KnockRoute::Readmit);
+            assert_eq!(knock_route(false, true, false), KnockRoute::Private);
+            assert_eq!(knock_route(false, false, true), KnockRoute::Paid);
+            assert_eq!(knock_route(false, false, false), KnockRoute::Lobby);
+        }
+
+        #[test]
+        fn a_paid_knock_waits_only_while_another_client_is_in_the_call() {
+            assert_eq!(paid_knock_decision(true, true), PaidKnockDecision::Wait);
+            assert_eq!(paid_knock_decision(true, false), PaidKnockDecision::Wait);
+            assert_eq!(
+                paid_knock_decision(false, true),
+                PaidKnockDecision::EndThenAdmit
+            );
+            assert_eq!(paid_knock_decision(false, false), PaidKnockDecision::Admit);
+        }
+
+        #[test]
+        fn the_lawyer_and_the_clients_own_devices_are_not_another_client() {
+            let peer = |id: &str, user_id| {
+                (
+                    id.to_string(),
+                    RoomParticipant {
+                        display_name: id.to_string(),
+                        npub: None,
+                        user_id,
+                    },
+                )
+            };
+            let lawyer_and_phone = vec![peer("host", 42), peer("phone", 7)];
+            assert!(!other_client_live(&lawyer_and_phone, Some(42), 7));
+            let with_earlier_client = vec![peer("host", 42), peer("earlier", 1000)];
+            assert!(other_client_live(&with_earlier_client, Some(42), 7));
+        }
+
+        #[actix::test]
+        async fn a_paid_client_waits_while_the_earlier_client_is_in_the_call() {
+            let host = Probe(Seen::default()).start();
+            let earlier = Probe(Seen::default()).start();
+            let knocker = Probe(Seen::default()).start();
+            let mut mgr = empty_manager();
+            join(&mut mgr, "host", &host, Some("admin"));
+            seat_as(&mgr, "42", "earlier", &earlier, 1000);
+
+            paid_knock_at(&mut mgr, "42", &knocker);
+            let seen = knocker.send(Drain).await.unwrap();
+            let host_seen = host.send(Drain).await.unwrap();
+
+            assert!(seen.admitted.is_empty());
+            assert!(seen.texts.iter().any(|t| t.contains("\"paid-wait\"")));
+            assert!(host_seen
+                .texts
+                .iter()
+                .any(|t| t.contains("\"paid-client-waiting\"")));
+            assert!(
+                !host_seen.texts.iter().any(|t| t.contains("\"knock\"")),
+                "a paid client is never put to the lawyer as a knock: {:?}",
+                host_seen.texts
+            );
+            assert!(mgr.pending.lock().unwrap().is_empty());
+            assert!(mgr.paid_waiting.lock().unwrap().contains_key("knocker"));
+        }
+
+        #[actix::test]
+        async fn ending_the_earlier_session_lets_the_waiting_paid_client_in() {
+            let host = Probe(Seen::default()).start();
+            let earlier = Probe(Seen::default()).start();
+            let knocker = Probe(Seen::default()).start();
+            let mut mgr = empty_manager();
+            join(&mut mgr, "host", &host, Some("admin"));
+            seat_as(&mgr, "42", "earlier", &earlier, 1000);
+            paid_knock_at(&mut mgr, "42", &knocker);
+
+            mgr.end_session_for_room("42", "ws-end-session");
+            let seen = seen_when(&knocker, |s| !s.admitted.is_empty()).await;
+
+            assert_eq!(seen.admitted, vec!["knocker".to_string()]);
+            assert!(mgr.paid_waiting.lock().unwrap().is_empty());
+        }
+
+        #[actix::test]
+        async fn a_paid_client_who_leaves_while_waiting_is_forgotten() {
+            let host = Probe(Seen::default()).start();
+            let earlier = Probe(Seen::default()).start();
+            let knocker = Probe(Seen::default()).start();
+            let mut mgr = empty_manager();
+            join(&mut mgr, "host", &host, Some("admin"));
+            seat_as(&mgr, "42", "earlier", &earlier, 1000);
+            paid_knock_at(&mut mgr, "42", &knocker);
+
+            Handler::handle(
+                &mut mgr,
+                UnregisterSession {
+                    id: "knocker".to_string(),
+                    room_id: "42".to_string(),
+                },
+                &mut Context::new(),
+            );
+
+            assert!(mgr.paid_waiting.lock().unwrap().is_empty());
         }
 
         fn force_mute(mgr: &mut WebSocketManager, room_id: &str, to: &str) {
@@ -3850,12 +4402,23 @@ mod tests {
 
         fn empty_manager() -> WebSocketManager {
             let pool = PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
                 .connect_lazy("postgres://user:pass@localhost/db")
                 .expect("lazy pool construction should never need a live connection");
             WebSocketManager::new(pool)
         }
 
         fn seat(mgr: &WebSocketManager, room_id: &str, peer_id: &str, probe: &Addr<Probe>) {
+            seat_as(mgr, room_id, peer_id, probe, 1000);
+        }
+
+        fn seat_as(
+            mgr: &WebSocketManager,
+            room_id: &str,
+            peer_id: &str,
+            probe: &Addr<Probe>,
+            user_id: i32,
+        ) {
             mgr.sessions
                 .lock()
                 .unwrap()
@@ -3870,11 +4433,25 @@ mod tests {
                     RoomParticipant {
                         display_name: peer_id.to_string(),
                         npub: None,
+                        user_id,
                     },
                 );
         }
 
         fn knock_at(mgr: &mut WebSocketManager, room_id: &str, knocker: &Addr<Probe>) {
+            knock_with(mgr, room_id, knocker, false);
+        }
+
+        fn paid_knock_at(mgr: &mut WebSocketManager, room_id: &str, knocker: &Addr<Probe>) {
+            knock_with(mgr, room_id, knocker, true);
+        }
+
+        fn knock_with(
+            mgr: &mut WebSocketManager,
+            room_id: &str,
+            knocker: &Addr<Probe>,
+            paid: bool,
+        ) {
             Handler::handle(
                 mgr,
                 KnockSession {
@@ -3884,9 +4461,23 @@ mod tests {
                     display_name: "Client".to_string(),
                     user_id: 7,
                     admit_addr: knocker.clone().recipient(),
+                    paid,
                 },
                 &mut Context::new(),
             );
+        }
+
+        /// The admit paths now finish in a spawned task (a database lookup first), so a test
+        /// waits for the probe to see the outcome instead of draining once.
+        async fn seen_when(probe: &Addr<Probe>, done: impl Fn(&Seen) -> bool) -> Seen {
+            for _ in 0..200 {
+                let seen = probe.send(Drain).await.unwrap();
+                if done(&seen) {
+                    return seen;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            probe.send(Drain).await.unwrap()
         }
 
         fn join(
@@ -3905,6 +4496,8 @@ mod tests {
                     role: role.map(str::to_string),
                     npub: None,
                     booking_ends_at: None,
+                    // Room 42 is lawyer 42's; everyone else is one client account.
+                    user_id: if role.is_some() { 42 } else { 1000 },
                 },
                 &mut Context::new(),
             );

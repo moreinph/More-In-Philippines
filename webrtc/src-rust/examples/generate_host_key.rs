@@ -16,7 +16,6 @@ fn main() {
     let keys = Keys::generate();
     let nsec = keys
         .secret_key()
-        .expect("generated key has a secret")
         .to_bech32()
         .expect("nsec bech32 encoding");
     let npub = keys.public_key().to_bech32().expect("npub bech32 encoding");

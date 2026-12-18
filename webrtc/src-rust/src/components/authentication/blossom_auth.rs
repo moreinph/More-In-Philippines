@@ -299,18 +299,19 @@ mod tests {
         let now = chrono::Utc::now().timestamp();
         let expiration = (now + expiration_secs_from_now).to_string();
         let mut tags = vec![
-            Tag::parse(&["t", verb]).unwrap(),
-            Tag::parse(&["server", server]).unwrap(),
-            Tag::parse(&["expiration", &expiration]).unwrap(),
+            Tag::parse(["t", verb]).unwrap(),
+            Tag::parse(["server", server]).unwrap(),
+            Tag::parse(["expiration", expiration.as_str()]).unwrap(),
         ];
         if let Some(hash) = hash {
-            tags.push(Tag::parse(&["x", hash]).unwrap());
+            tags.push(Tag::parse(["x", hash]).unwrap());
         }
         tags = mutate(tags);
 
-        let event = EventBuilder::new(Kind::Custom(24242), "", tags)
+        let event = EventBuilder::new(Kind::Custom(24242), "")
+            .tags(tags)
             .custom_created_at(Timestamp::from((now + created_at_offset_secs) as u64))
-            .to_event(keys)
+            .sign_with_keys(keys)
             .expect("test event should sign successfully");
 
         let json = serde_json::to_string(&event).expect("event should serialize");
@@ -354,7 +355,7 @@ mod tests {
         let keys = Keys::generate();
         let header = build_token(&keys, "get", Some(HASH), HOST, 60, 0, |tags| {
             tags.into_iter()
-                .filter(|t| t.as_vec().first().map(String::as_str) != Some("expiration"))
+                .filter(|t| t.as_slice().first().map(String::as_str) != Some("expiration"))
                 .collect()
         });
         let err = validate_blossom_token(Some(&header), "get", Some(HASH), HOST).unwrap_err();

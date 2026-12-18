@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { Box, Button, ButtonBase, Chip, Collapse, Typography } from '@mui/material';
 import { InitialsAvatar } from '../Utils/LawyerPrimitives';
 import { STATUS_META, type Consultation } from './Home';
+import { cancelledLabel } from './cancelledLabel';
 import RescheduleDialog from './Calendar/RescheduleDialog';
 import { currentBookingWindow } from './Calendar/bookingAvailability';
 import CancelBookingDialog from './Calendar/CancelBookingDialog';
@@ -41,7 +42,7 @@ export default function EmbedConsultationCard({ consultation, onChanged }: { con
           <Typography variant="body2" color="text.secondary">{consultation.date} · {consultation.time}</Typography>
         </Box>
         <Chip
-          label={meta.label}
+          label={consultation.status === 'cancelled' ? cancelledLabel(consultation) : meta.label}
           size="small"
           variant="outlined"
           color={meta.color === 'default' ? undefined : meta.color}
@@ -69,7 +70,7 @@ export default function EmbedConsultationCard({ consultation, onChanged }: { con
                 {(consultation.status === 'ready' || consultation.status === 'upcoming') &&
                   'Join from your Dashboard, from 15 minutes before the start.'}
                 {consultation.status === 'pending_verification' && 'Waiting for your payment to confirm'}
-                {consultation.status === 'cancelled' && 'Cancelled'}
+                {consultation.status === 'cancelled' && cancelledLabel(consultation)}
               </Typography>
               {canManage && (
                 <Box sx={{ display: 'flex', gap: 1 }}>

@@ -601,43 +601,53 @@ pub fn check_auth_bearer(req: &HttpRequest) -> Result<Claims, ApiError> {
                     Err(e) => {
                         match e.kind() {
                             ErrorKind::ExpiredSignature => {
-                                warn!("[AUTH] bearer token expired");
+                                warn!(path = req.path(), "[AUTH] bearer token expired");
                             }
                             ErrorKind::InvalidSignature => {
-                                warn!("[AUTH] bearer token has invalid signature");
+                                warn!(
+                                    path = req.path(),
+                                    "[AUTH] bearer token has invalid signature"
+                                );
                             }
                             ErrorKind::InvalidToken => {
-                                warn!(token_len = token.len(), "[AUTH] bearer token is malformed");
+                                warn!(
+                                    path = req.path(),
+                                    token_len = token.len(),
+                                    "[AUTH] bearer token is malformed"
+                                );
                             }
                             ErrorKind::InvalidIssuer => {
-                                warn!("[AUTH] bearer token has invalid issuer");
+                                warn!(path = req.path(), "[AUTH] bearer token has invalid issuer");
                             }
                             ErrorKind::InvalidAudience => {
-                                warn!("[AUTH] bearer token has invalid audience");
+                                warn!(
+                                    path = req.path(),
+                                    "[AUTH] bearer token has invalid audience"
+                                );
                             }
                             ErrorKind::InvalidSubject => {
-                                warn!("[AUTH] bearer token has invalid subject");
+                                warn!(path = req.path(), "[AUTH] bearer token has invalid subject");
                             }
                             ErrorKind::ImmatureSignature => {
-                                warn!("[AUTH] bearer token is not yet valid");
+                                warn!(path = req.path(), "[AUTH] bearer token is not yet valid");
                             }
                             ErrorKind::InvalidAlgorithm => {
-                                warn!("[AUTH] bearer token algorithm mismatch");
+                                warn!(path = req.path(), "[AUTH] bearer token algorithm mismatch");
                             }
                             ErrorKind::MissingRequiredClaim(claim) => {
-                                warn!(claim = %claim, "[AUTH] bearer token missing required claim");
+                                warn!(path = req.path(), claim = %claim, "[AUTH] bearer token missing required claim");
                             }
                             ErrorKind::Base64(_) => {
-                                warn!("[AUTH] bearer token base64 decode error");
+                                warn!(path = req.path(), "[AUTH] bearer token base64 decode error");
                             }
                             ErrorKind::Json(e) => {
-                                warn!(error = ?e, "[AUTH] bearer token JSON decode error");
+                                warn!(path = req.path(), error = ?e, "[AUTH] bearer token JSON decode error");
                             }
                             ErrorKind::Utf8(e) => {
-                                warn!(error = ?e, "[AUTH] bearer token UTF-8 decode error");
+                                warn!(path = req.path(), error = ?e, "[AUTH] bearer token UTF-8 decode error");
                             }
                             _ => {
-                                warn!(error = ?e, "[AUTH] bearer token validation failed");
+                                warn!(path = req.path(), error = ?e, "[AUTH] bearer token validation failed");
                             }
                         }
                         return Err(ApiError::Unauthorized("Invalid token".into()));
@@ -1569,9 +1579,9 @@ mod server_tag_tests {
     }
 
     #[test]
-    fn nothing_is_checked_when_this_instance_has_no_origin_configured() {
-        assert!(check_server_tag(&server("https://evil.example"), None, true).is_ok());
-        assert!(check_server_tag(&event_with(vec![]), None, true).is_ok());
+    fn enforcement_fails_closed_when_this_instance_has_no_origin_configured() {
+        assert!(check_server_tag(&server("https://evil.example"), None, true).is_err());
+        assert!(check_server_tag(&event_with(vec![]), None, true).is_err());
     }
 
     #[test]
@@ -1599,13 +1609,14 @@ mod server_tag_tests {
 
     fn signed_login(tags: Vec<Tag>) -> (NostrEventPayload, String) {
         let keys = Keys::generate();
-        let ev = EventBuilder::new(Kind::Custom(42069), "challenge", tags)
-            .to_event(&keys)
+        let ev = EventBuilder::new(Kind::Custom(42069), "challenge")
+            .tags(tags)
+            .sign_with_keys(&keys)
             .expect("event signs");
         let payload = NostrEventPayload {
             kind: 42069,
-            created_at: ev.created_at.as_u64(),
-            tags: ev.tags.iter().map(|t| t.as_vec().to_vec()).collect(),
+            created_at: ev.created_at.as_secs(),
+            tags: ev.tags.iter().map(|t| t.as_slice().to_vec()).collect(),
             content: ev.content.clone(),
             pubkey: ev.pubkey.to_string(),
         };
@@ -1613,7 +1624,7 @@ mod server_tag_tests {
     }
 
     fn server_tag(origin: &str) -> Tag {
-        Tag::parse(&["server", origin]).unwrap()
+        Tag::parse(["server", origin]).unwrap()
     }
 
     #[test]
@@ -1683,8 +1694,8 @@ mod npub_binding_tests {
     use crate::components::structs::auth::ChallengeStore;
 
     fn login_signed_by(keys: &Keys, claimed_npub: &str) -> (ChallengeStore, VerifyLoginRequest) {
-        let ev = EventBuilder::new(Kind::Custom(42069), "challenge", Vec::<Tag>::new())
-            .to_event(keys)
+        let ev = EventBuilder::new(Kind::Custom(42069), "challenge")
+            .sign_with_keys(keys)
             .expect("event signs");
         let store = ChallengeStore::new();
         store
@@ -1697,7 +1708,7 @@ mod npub_binding_tests {
             signature: ev.sig.to_string(),
             event: NostrEventPayload {
                 kind: 42069,
-                created_at: ev.created_at.as_u64(),
+                created_at: ev.created_at.as_secs(),
                 tags: vec![],
                 content: ev.content.clone(),
                 pubkey: ev.pubkey.to_string(),

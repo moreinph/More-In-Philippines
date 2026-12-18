@@ -10,7 +10,7 @@ use actix_web::body::MessageBody;
 use actix_web::http::StatusCode;
 use actix_web::{web, HttpResponse, ResponseError};
 use nostr::{Keys, ToBech32};
-use secp256k1::Message;
+use nostr::secp256k1::Message;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
@@ -69,7 +69,7 @@ fn login(keys: &Keys) -> serde_json::Value {
     let message = Message::from_digest_slice(&Sha256::digest(serialized.as_bytes())).unwrap();
     serde_json::json!({
         "npub": npub(keys),
-        "signature": keys.sign_schnorr(&message).unwrap().to_string(),
+        "signature": keys.sign_schnorr(&message).to_string(),
         "event": {
             "kind": 42069, "created_at": 1_700_000_000u64, "tags": [],
             "content": CHALLENGE, "pubkey": pubkey,

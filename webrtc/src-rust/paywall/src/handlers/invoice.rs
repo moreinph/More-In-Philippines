@@ -17,6 +17,16 @@ use crate::services::{
 use lightning_invoice::Invoice;
 use std::str::FromStr;
 
+/// The platform no longer receives or forwards payments, so an invoice paid into its old wallet
+/// can't be checked or settled here; the client is told to start again instead of polling forever.
+fn legacy_invoice_refused() -> HttpResponse {
+    HttpResponse::Gone().json(json!({
+        "error": "This invoice was made by a payment system MoreInLaw no longer runs. Please start a new booking.",
+        "code": "LEGACY_INVOICE_UNSUPPORTED",
+        "details": {}
+    }))
+}
+
 //helper functions to prevent silent fails - these print out status of booking
 
 /// Persists a tier-defining invoice write, or cleans up and reports failure
@@ -146,10 +156,8 @@ pub async fn generate_invoice(
     let total_amount_sats = consultation_fee_sats;
 
     //CHANGES: SQL Query inserts first before generating qr
-    // The platform wallet is not stored per invoice: it is one value for the whole instance and
-    // lives in `platform_payment_config` (migration 075), written at startup by
-    // `Database::record_platform_wallet`. `lawyer_wallet` stays because it really is per-invoice
-    // history -- it is the payout address the lawyer had when this invoice was made.
+    // `lawyer_wallet` is per-invoice history: the payout address the lawyer had when this
+    // invoice was made.
     let row = sqlx::query(
         "INSERT INTO invoices (
             lawyer_id, client_id, lawyer_wallet, user_invoice, user_payment_hash,
@@ -674,8 +682,7 @@ pub async fn check_payment(
 
             // Get invoice from DB
             let row = sqlx::query(
-                "SELECT paid, forwarded_to_lawyer, lawyer_wallet, forward_error,
-                        user_payment_hash, amount_forwarded_to_lawyer_sats, verify_url,
+                "SELECT paid, forwarded_to_lawyer, user_payment_hash, verify_url,
                         lawyer_id, lawyer_invoice, direct_verification_method, lawyer_payment_hash,
                         nip57_zapper_pubkey, verification_attempts, created_at
                  FROM invoices WHERE id = $1",
@@ -687,8 +694,6 @@ pub async fn check_payment(
             if let Ok(Some(row)) = row {
                 let already_paid: bool = row.get("paid");
                 let forwarded: bool = row.get("forwarded_to_lawyer");
-                let wallet: String = row.get("lawyer_wallet");
-                let forward_error: Option<String> = row.get("forward_error");
                 let verify_url: Option<String> = row.get("verify_url");
                 // Repurposed for every non-verify fallback tier (manual-confirm BOLT11,
                 // or lawyer's-own-BTCPay Lightning/on-chain) to hold that invoice's BOLT11
@@ -1053,144 +1058,9 @@ pub async fn check_payment(
                     }));
                 }
 
-                if already_paid {
-                    if let Some(err) = forward_error {
-                        return HttpResponse::Ok().json(json!({
-                            "paid": true,
-                            "forwarded": false,
-                            "error": err
-                        }));
-                    }
-                    return HttpResponse::Ok().json(json!({
-                        "paid": true,
-                        "forwarded": false,
-                        "message": "Payment received, forwarding to lawyer..."
-                    }));
-                }
-
-                // Not yet paid — poll BTCPay to check (legacy platform-custodial rows only;
-                // payment_hash was already fetched above)
-                let lawyer_amount: i32 = row.get("amount_forwarded_to_lawyer_sats");
-
-                // Only reachable for an invoice created while BTCPay was configured; a server
-                // running without it (payments off) says so instead of calling an empty URL.
-                if !config.btcpay_configured {
-                    return HttpResponse::ServiceUnavailable().json(json!({
-                        "error": "Payments aren't set up on this server, so this invoice can't be checked right now.",
-                        "code": "PAYMENTS_NOT_CONFIGURED",
-                        "details": {}
-                    }));
-                }
-
-                let btcpay = config.btcpay_client();
-                match btcpay.check_lightning_invoice(&payment_hash).await {
-                    Ok(status) if matches!(status.status.as_str(), "Settled" | "Processing") => {
-                        // Payment confirmed by BTCPay — mark paid and forward in background
-                        let update = sqlx::query(
-                            "UPDATE invoices SET paid = TRUE, paid_at = CURRENT_TIMESTAMP
-                             WHERE id = $1 AND paid = FALSE RETURNING id",
-                        )
-                        .bind(query.invoice_id)
-                        .fetch_optional(&db.pool)
-                        .await;
-
-                        match update {
-                            Ok(Some(_)) => {
-                                // Spawn background forwarding (same as before, but uses BTCPay)
-                                let db_clone = db.pool.clone();
-                                let http_client = config.http_client.clone();
-                                let btcpay_url = config.btcpay_url.clone();
-                                let btcpay_key = config.btcpay_api_key.clone();
-                                let btcpay_store = config.btcpay_store_id.clone();
-                                let invoice_id = query.invoice_id;
-
-                                tokio::spawn(async move {
-                                    let btcpay = btcpay_service::BtcPayClient::new(
-                                        btcpay_url,
-                                        btcpay_key,
-                                        btcpay_store,
-                                    );
-                                    match btcpay_service::forward_lightning_to_lawyer(
-                                        &btcpay,
-                                        &http_client,
-                                        &db_clone,
-                                        invoice_id,
-                                        &wallet,
-                                        lawyer_amount,
-                                    )
-                                    .await
-                                    {
-                                        Ok(_) => println!(
-                                            "✅ Lightning forwarded for invoice {}",
-                                            invoice_id
-                                        ),
-                                        Err(e) => eprintln!("❌ Lightning forward failed: {}", e),
-                                    }
-                                });
-                            }
-                            Ok(None) => {} // another poll already flipped it — don't forward twice
-                            Err(e) => {
-                                eprintln!(
-                                    "Failed to mark invoice {} paid: {:?}",
-                                    query.invoice_id, e
-                                );
-                                return HttpResponse::InternalServerError().json(json!({
-                                    "error": "Payment detected but failed to record it. Please retry shortly.",
-                                    "code": "PAID_WRITE_FAILED"
-                                }));
-                            }
-                        }
-
-                        HttpResponse::Ok().json(json!({
-                            "paid": true,
-                            "forwarded": false,
-                            "message": "Payment confirmed, forwarding to lawyer..."
-                        }))
-                    }
-                    Ok(status) if status.status == "Expired" => {
-                        sqlx::query("DELETE FROM invoices WHERE id = $1")
-                            .bind(query.invoice_id)
-                            .execute(&db.pool)
-                            .await
-                            .ok();
-                        HttpResponse::Ok().json(json!({
-                            "paid": false,
-                            "expired": true,
-                            "message": "Invoice expired. Please generate a new one."
-                        }))
-                    }
-                    Ok(_) => {
-                        // Still unpaid
-                        HttpResponse::Ok().json(json!({
-                            "paid": false,
-                            "expired": false,
-                            "remaining_seconds": remaining_seconds,
-                            "message": "Waiting for payment..."
-                        }))
-                    }
-                    Err(e) => {
-                        eprintln!("BTCPay check error: {}", e);
-                        if invoice_service::increment_and_check_drop(
-                            &db.pool,
-                            query.invoice_id,
-                            current_attempts,
-                        )
-                        .await
-                        {
-                            return HttpResponse::Ok().json(json!({
-                                "paid": false,
-                                "expired": true,
-                                "message": "Verification failed repeatedly. Please generate a new invoice."
-                            }));
-                        }
-                        HttpResponse::Ok().json(json!({
-                            "paid": false,
-                            "expired": false,
-                            "remaining_seconds": remaining_seconds,
-                            "message": "Waiting for payment..."
-                        }))
-                    }
-                }
+                // Every current tier returned above or marked itself forwarded, so only an invoice
+                // from the retired platform-custodial path gets here.
+                legacy_invoice_refused()
             } else {
                 HttpResponse::Ok().json(json!({
                     "paid": null,
@@ -1537,5 +1407,23 @@ pub async fn probe_wallet_match(
             "reason": "This NWC connection doesn't appear to recognize invoices from your lightning address — double-check they're the same wallet.",
             "detail": e,
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_web::body::to_bytes;
+    use actix_web::http::StatusCode;
+
+    #[actix_web::test]
+    async fn legacy_custodial_invoice_is_refused() {
+        let resp = legacy_invoice_refused();
+        assert_eq!(resp.status(), StatusCode::GONE);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body()).await.unwrap()).unwrap();
+        assert_eq!(body["code"], "LEGACY_INVOICE_UNSUPPORTED");
+        assert!(body["error"].as_str().is_some_and(|m| !m.is_empty()));
+        assert!(body["details"].is_object());
     }
 }

@@ -28,6 +28,7 @@ import {
 } from "./mlsEngineShared";
 import { getSharedInbox, type SharedInbox } from "./mlsInboxShared";
 import type { ChatSigner } from "./chatSigner";
+import { serverNowS } from "./serverClock";
 import {
   SIGNER_REFUSED,
   getChatSigner,
@@ -53,6 +54,7 @@ import {
   recordChatGhostDropped,
   recordChatGroupChoice,
   recordChatStage,
+  recordChatStaleInvite,
   recordChatStrayMessage,
 } from "./chatDiagnostics";
 import {
@@ -517,7 +519,7 @@ export class MlsChatSocket {
       },
       onInvitationForOtherDevice: ({ from, createdAt }) => {
         if (!this.resumeExisting || from !== this.peerPubkeyHex || !this.ownNpub) return;
-        void putLeftOut(this.ownNpub, from, createdAt ?? Math.floor(Date.now() / 1000)).then(() =>
+        void putLeftOut(this.ownNpub, from, createdAt ?? serverNowS()).then(() =>
           this.answerLeftOutInvitation(),
         );
       },
@@ -1016,8 +1018,9 @@ export class MlsChatSocket {
     // discipline — an absent timestamp is UNKNOWN and must never be read as
     // stale, or a welcome carrying no created_at would be dropped outright.
     if (!this.resumeExisting && welcomeCreatedAt !== undefined) {
-      const ageS = Math.round(Date.now() / 1000 - welcomeCreatedAt);
+      const ageS = (serverNowS() - welcomeCreatedAt);
       if (ageS > STALE_ROOM_WELCOME_MAX_AGE_S) {
+        if (welcomeFrom && welcomeFrom === this.peerPubkeyHex) recordChatStaleInvite(welcomeFrom, ageS);
         log(
           `ignoring replayed welcome for ${mlsGroupId} (age ${ageS}s > ${STALE_ROOM_WELCOME_MAX_AGE_S}s): ` +
             "a room line's group is always created fresh, so this is a dead group from an earlier session",
@@ -1044,7 +1047,7 @@ export class MlsChatSocket {
         log(`ignoring welcome for ${mlsGroupId} -- it is a video-room chat group, not this conversation`);
         return;
       }
-      await this.rememberInvite(mlsGroupId, welcomeCreatedAt ?? Math.floor(Date.now() / 1000));
+      await this.rememberInvite(mlsGroupId, welcomeCreatedAt ?? serverNowS());
       if (this.groupId && (await this.isReplayedDmWelcome(session, this.groupId, welcomeCreatedAt))) {
         log(
           `ignoring replayed welcome for ${mlsGroupId} -- older than the peer's latest message in ` +
@@ -1343,12 +1346,12 @@ export class MlsChatSocket {
       // arrives, instead of always waiting out its EOSE timeout. The post-fetch
       // stale re-check below stays as a guard (belt and suspenders).
       const maxAgeS = this.resumeExisting && CHAT_OFFLINE_DELIVERY ? DM_KEY_PACKAGE_MAX_AGE_S : STALE_KEY_PACKAGE_MAX_AGE_S;
-      const minCreatedAtSec = Math.floor(Date.now() / 1000) - maxAgeS;
+      const minCreatedAtSec = serverNowS() - maxAgeS;
       const devices = this.resumeExisting && CHAT_MULTI_DEVICE ? await this.fetchRoomDevices(minCreatedAtSec) : null;
       const fetched = devices
         ? (devices[0] ?? null)
         : await fetchPeerKeyPackage(this.peerPubkeyHex, this.relays, undefined, minCreatedAtSec);
-      const ageS = fetched ? Math.round(Date.now() / 1000 - fetched.createdAt) : null;
+      const ageS = fetched ? (serverNowS() - fetched.createdAt) : null;
       const stale = fetched !== null && ageS !== null && ageS > maxAgeS;
       log(
         `fetch peer key package attempt ${attempt}:`,
@@ -1407,7 +1410,7 @@ export class MlsChatSocket {
       if (this.ownNpub) {
         void putCachedCreatedGroup(this.ownNpub, peerHex, {
           groupId: group.mlsGroupId,
-          at: Math.floor(Date.now() / 1000),
+          at: serverNowS(),
           liveKey: this.dmBuiltFromLiveKey,
         });
       }
@@ -1456,7 +1459,7 @@ export class MlsChatSocket {
         return;
       }
       const maxAgeS = CHAT_OFFLINE_DELIVERY ? DM_KEY_PACKAGE_MAX_AGE_S : STALE_KEY_PACKAGE_MAX_AGE_S;
-      const devices = await this.fetchRoomDevices(Math.floor(Date.now() / 1000) - maxAgeS);
+      const devices = await this.fetchRoomDevices(serverNowS() - maxAgeS);
       if (this.closed || this.groupId !== current) return;
       if (devices.length === 0) {
         log("left out of the peer's room, but they have no live key yet; trying again next time");
@@ -1475,7 +1478,7 @@ export class MlsChatSocket {
         console.warn("[mls] could not build a room with every device; will try again next time", e);
         return;
       }
-      await this.adoptBuiltRoom(group, devices, Math.round(Date.now() / 1000 - devices[0].createdAt));
+      await this.adoptBuiltRoom(group, devices, (serverNowS() - devices[0].createdAt));
     } finally {
       this.rebuildInFlight = false;
     }
@@ -1499,7 +1502,7 @@ export class MlsChatSocket {
     this.rebuildInFlight = true;
     try {
       const maxAgeS = CHAT_OFFLINE_DELIVERY ? DM_KEY_PACKAGE_MAX_AGE_S : STALE_KEY_PACKAGE_MAX_AGE_S;
-      const devices = await this.fetchRoomDevices(Math.floor(Date.now() / 1000) - maxAgeS);
+      const devices = await this.fetchRoomDevices(serverNowS() - maxAgeS);
       if (this.closed || this.groupId !== current) return;
       // Nothing to compare with yet; recording an empty list would make the next key look new.
       const peerIds = peerDeviceIds(devices, peerHex);
@@ -1528,7 +1531,7 @@ export class MlsChatSocket {
       // Anything older most likely reached their old install. Their phone never sends receipts, so
       // the usual rule would re-send, and notify, up to MAX_ABANDONED_RESEND messages they already saw.
       this.resendOnlyAfterSec = lastSpoke;
-      await this.adoptBuiltRoom(group, devices, Math.round(Date.now() / 1000 - devices[0].createdAt));
+      await this.adoptBuiltRoom(group, devices, (serverNowS() - devices[0].createdAt));
     } finally {
       this.resendOnlyAfterSec = null;
       this.rebuildInFlight = false;
@@ -2375,7 +2378,7 @@ export class MlsChatSocket {
     // handshake is still in progress (see the `!this.groupId` branch below).
     // Threaded through to `createMessage` so the resulting event's own
     // `created_at` reflects this instant, not whenever publish() finally runs.
-    const sentAtSecs = opts?.sentAtSecs ?? Math.floor(Date.now() / 1000);
+    const sentAtSecs = opts?.sentAtSecs ?? serverNowS();
     const onPublished = opts?.onPublished;
     // A room line only publishes into a group the peer has proven they're in.
     if (!this.groupId || (!this.resumeExisting && !this.peerConfirmed)) {

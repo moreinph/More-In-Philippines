@@ -1,6 +1,6 @@
 # Split Payment Implementation Plan
 
-> **⚠️ SUPERSEDED / NEVER BUILT:** This design was never implemented — no `split_payment.rs` handler or `/generate-split-payment`/`/check-split-payment` routes exist in the codebase. It was superseded by the tiered LUD-21/NWC/NIP-57 direct-payment architecture (see `webrtc/docs/payments/WALLET_PAYMENT_SETUP.md` for the current, accurate design and `webrtc/docs/payments/PAYMENT_FUND_FLOW.md` for the fund-flow model). Kept for historical design reference only.
+> **⚠️ SUPERSEDED / NEVER BUILT:** This design was never implemented — no `split_payment.rs` handler or `/generate-split-payment`/`/check-split-payment` routes exist in the codebase. It was superseded by the tiered LUD-21/NWC/NIP-57 direct-payment architecture (see `webrtc/docs/payments/WALLET_PAYMENT_SETUP.md` for the current, accurate design and `webrtc/docs/historical_docs/PAYMENT_FUND_FLOW.md` for the fund-flow model). Kept for historical design reference only.
 
 ## Context
 

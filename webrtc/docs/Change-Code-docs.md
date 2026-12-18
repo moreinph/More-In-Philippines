@@ -238,8 +238,10 @@ for the next free number, not `ls db/migrations/`. As of this write-up its comme
 | `147` | dev5 | `147_calendar_sources.sql` — new `calendar_sources` (a lawyer's connected calendar link, encrypted, with fetch bookkeeping and the last error code) and `external_blocks` (the busy windows read from it, shown on the lawyer's calendar and refused by the booking pages). Additive only. |
 | `148` | dev5 | `148_calendar_source_formats.sql` — `calendar_sources_kind_check` widened from `'ics'` to `'ics','csv','json'`: a connected calendar can be a CSV or JSON link (contract in `docs/calendar/calendar-feed-formats.md`). Additive only. |
 | `149` | dev5 | `149_calendar_write_targets.sql` — new `calendar_write_targets` (a lawyer's authorised calendar that MoreInLaw writes its bookings into: encrypted credential, `state` active/paused/removing, `wanted_at`, run bookkeeping) and `calendar_written_events` (booking → event written, no FK on `booking_id`). Additive only. |
+| `150` | dev5 | `150_calendar_source_owner.sql` — `calendar_sources.lawyer_id` now references `users(id)` instead of `lawyer_profiles(user_id)` (column name kept): a Host or paralegal can connect a calendar and see it in their Calendar tab. Idempotent, no data change. |
+| `151` | dev7 | `151_payment_watcher.sql` — sweep F10 + wording round: `btcpay_onchain_payments.resolution` (text, CHECK booked/stray/dead, the XBTPay watcher's conclusion) with partial index `ix_btcpay_onchain_payments_xbtpay_open`; new `unmatched_payments` (lawyer_id → users, address, txid, vout, amount_sats, height, seen_at; UNIQUE (txid, vout)): static-address payments no request claimed; `refund_requests.rr_cancelled_by_check` also allows `'system'` (a refund for a stray payment); `lawyer_time_slots.lapsed_at` (timestamptz, set by the hold sweeper). Additive only. |
 
-Next free number: **150**.
+Next free number: **152**.
 
 **Check the branches, not just this line.** The "next free number" above is only as fresh as
 the last person to edit it, and `067`–`070` sat unrecorded here while they existed on
