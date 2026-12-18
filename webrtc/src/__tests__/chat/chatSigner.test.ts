@@ -35,11 +35,14 @@ import {
 } from "../../components/Utils/chatSigner";
 import {
 	chatIdentityHex,
+	chatUnavailableText,
 	currentChatSigner,
 	getChatSigner,
 	hasChatKey,
 	resetChatSigner,
+	signerUnavailableMessage,
 } from "../../components/Utils/chatSignerAccount";
+import { useTokenState } from "../../components/States/AuthStates";
 
 /** A NIP-07 provider backed by a real key, doing exactly what nos2x's background.js does. */
 function fakeExtension(sk: Uint8Array) {
@@ -62,6 +65,7 @@ const welcomeRumor = { kind: 444, content: "mls-welcome-bytes", tags: [["e", "kp
 afterEach(() => {
 	accountInfo = {};
 	extensionSignerEnabled = true;
+	useTokenState.setState({ accessToken: null, npub: null, authContext: null });
 	delete (window as Window & { nostr?: unknown }).nostr;
 	resetChatSigner();
 	jest.useRealTimers();
@@ -161,6 +165,55 @@ describe("extensionSigner", () => {
 			.catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(SignerRefusedError);
 		expect((err as SignerRefusedError).reason).toBe("denied");
+	});
+
+	test("an oversized gift wrap is rejected before calling the extension and does not pause the signer", async () => {
+		const sk = generateSecretKey();
+		const ext = fakeExtension(sk);
+		const pausedChanges: boolean[] = [];
+		const signer = extensionSigner(ext, getPublicKey(sk), { onPausedChange: (p) => pausedChanges.push(p) });
+		const oversizedWrap = {
+			...nip59.wrapEvent(welcomeRumor, generateSecretKey(), getPublicKey(sk)),
+			content: "A".repeat(109_324),
+		};
+
+		const err = await signer.unwrapGift(oversizedWrap).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(SignerRefusedError);
+		expect(ext.nip44.decrypt).not.toHaveBeenCalled();
+		expect(signer.paused).toBe(false);
+		expect(pausedChanges).toEqual([]);
+
+		// Subsequent valid calls continue working without needing resume().
+		const validWrap = nip59.wrapEvent(welcomeRumor, generateSecretKey(), getPublicKey(sk));
+		await expect(signer.unwrapGift(validWrap)).resolves.toMatchObject(welcomeRumor);
+	});
+
+	test("a NIP-44 decryption error on a bad wrap does not pause the extension signer", async () => {
+		const sk = generateSecretKey();
+		const otherSk = generateSecretKey();
+		const ext = fakeExtension(sk);
+		const pausedChanges: boolean[] = [];
+		const signer = extensionSigner(ext, getPublicKey(sk), { onPausedChange: (p) => pausedChanges.push(p) });
+		// Wrap encrypted for a different recipient causes nip44.decrypt to throw "invalid MAC".
+		const wrongRecipientWrap = nip59.wrapEvent(welcomeRumor, generateSecretKey(), getPublicKey(otherSk));
+
+		const err = await signer.unwrapGift(wrongRecipientWrap).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(SignerRefusedError);
+		expect(signer.paused).toBe(false);
+		expect(pausedChanges).toEqual([]);
+
+		// Also verify extension-prefixed payload/MAC errors (like nos2x-fox) stay non-refusal errors.
+		ext.nip44.decrypt.mockRejectedValueOnce(new Error("nos2x-fox: invalid payload length: 109324"));
+		const wrap = nip59.wrapEvent(welcomeRumor, generateSecretKey(), getPublicKey(sk));
+		const extErr = await signer.unwrapGift(wrap).catch((e: unknown) => e);
+		expect(extErr).toBeInstanceOf(Error);
+		expect(extErr).not.toBeInstanceOf(SignerRefusedError);
+		expect(signer.paused).toBe(false);
+
+		// Subsequent signEvent/unwrapGift still succeeds.
+		await expect(signer.unwrapGift(wrap)).resolves.toMatchObject(welcomeRumor);
 	});
 
 	test("runs one extension request at a time", async () => {
@@ -302,6 +355,41 @@ describe("getChatSigner", () => {
 	test("a corrupt stored nsec", async () => {
 		accountInfo = { signerType: "nsec", nsec: "nsec1notakey" };
 		await expect(getChatSigner()).resolves.toEqual({ ok: false, reason: "INVALID_NSEC" });
+	});
+
+	test("refuses private-key signer when stored key belongs to a different account than the session npub", async () => {
+		const lawyerSk = generateSecretKey();
+		const otherSk = generateSecretKey();
+		useTokenState.setState({ npub: nip19.npubEncode(getPublicKey(lawyerSk)), authContext: "lawyer" });
+		accountInfo = nsecAccount(otherSk);
+
+		await expect(getChatSigner()).resolves.toEqual({ ok: false, reason: "ACCOUNT_MISMATCH" });
+		expect(chatIdentityHex()).toBeNull();
+		expect(currentChatSigner()).toBeNull();
+		expect(signerUnavailableMessage("ACCOUNT_MISMATCH")).toMatch(/doesn't match/i);
+		expect(chatUnavailableText("SIGNER_ACCOUNT_MISMATCH")).toBe(signerUnavailableMessage("ACCOUNT_MISMATCH"));
+	});
+
+	test("refuses extension signer when stored accountInfo belongs to a different account than the session npub", async () => {
+		const lawyerSk = generateSecretKey();
+		const otherSk = generateSecretKey();
+		useTokenState.setState({ npub: nip19.npubEncode(getPublicKey(lawyerSk)), authContext: "lawyer" });
+		accountInfo = extensionAccount(otherSk);
+		installExtension(fakeExtension(otherSk));
+
+		await expect(getChatSigner()).resolves.toEqual({ ok: false, reason: "ACCOUNT_MISMATCH" });
+		expect(chatIdentityHex()).toBeNull();
+	});
+
+	test("accepts private-key signer when stored key matches the session npub", async () => {
+		const lawyerSk = generateSecretKey();
+		const pubkey = getPublicKey(lawyerSk);
+		useTokenState.setState({ npub: nip19.npubEncode(pubkey), authContext: "lawyer" });
+		accountInfo = nsecAccount(lawyerSk);
+
+		const result = await getChatSigner();
+		expect(result.ok && result.signer.pubkeyHex).toBe(pubkey);
+		expect(chatIdentityHex()).toBe(pubkey);
 	});
 });
 

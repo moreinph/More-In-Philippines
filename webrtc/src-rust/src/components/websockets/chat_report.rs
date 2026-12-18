@@ -109,6 +109,7 @@ fn signer(s: Option<&str>) -> &'static str {
         Some("ok") => "ok",
         Some("refused") => "refused",
         Some("missing") => "missing",
+        Some("mismatch") => "mismatch",
         Some(_) => "?",
     }
 }
@@ -301,6 +302,9 @@ mod tests {
         let stale = OPEN.replace(r#""staleInvites":0"#, r#""staleInvites":1"#);
         assert!(format_chat_lines(&report(&[&stale], NOW, "ok"), &CTX, 0, NOW)[0].warn);
         assert!(format_chat_lines(&report(&[OPEN], NOW, "refused"), &CTX, 0, NOW)[0].warn);
+        let mismatch = &format_chat_lines(&report(&[OPEN], NOW, "mismatch"), &CTX, 0, NOW)[0];
+        assert!(mismatch.warn);
+        assert!(mismatch.text.contains(" signer=mismatch "));
         assert!(!format_chat_lines(&report(&[OPEN], NOW, "ok"), &CTX, 0, NOW)[0].warn);
     }
 

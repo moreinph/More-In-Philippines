@@ -278,6 +278,8 @@ describe("room chat state", () => {
     expect(getChatRoomState()).toEqual({ signer: "-", relays: "-" });
     recordChatRoomState({ signer: "refused", relays: "degraded" });
     expect(getChatRoomState()).toEqual({ signer: "refused", relays: "degraded" });
+    recordChatRoomState({ signer: "mismatch", relays: "ok" });
+    expect(getChatRoomState()).toEqual({ signer: "mismatch", relays: "ok" });
     recordChatRoomState({ signer: "ok", relays: "ok" });
     expect(getChatRoomState()).toEqual({ signer: "ok", relays: "ok" });
   });

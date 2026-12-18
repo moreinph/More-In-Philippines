@@ -223,6 +223,11 @@ invites as stale (`STALE_ROOM_WELCOME_MAX_AGE_S` in `mlsChatSocket.ts`), and the
 clock is wrong sees nothing unusual. Two browsers on one machine share a clock, which is why
 this never reproduces there.
 
+Since chat started running on the server's time (`serverClock.ts`), a wrong `clock` alone no
+longer stops chat: the line should still reach `open`. `clock` keeps reporting the device's real
+clock so the skew stays visible. A wrong `clock` together with a stuck line now points at the
+browser failing to reach the server's `/time`.
+
 Code: `src/components/Video/chatReporter.ts`, `src/components/Utils/chatDiagnostics.ts`
 (browser); `src-rust/src/components/websockets/chat_report.rs` (format, tests).
 

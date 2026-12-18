@@ -82,31 +82,57 @@ export const setNamespacedAccountInfo = (role: AuthContextRole, accountInfo: unk
   localStorage.setItem("accountInfo", JSON.stringify(accountInfo));
 };
 
-export const getNamespacedAccountInfo = (role?: AuthContextRole | null): Record<string, unknown> => {
+const parseStoredAccountInfo = (raw: string | null): Record<string, unknown> | null => {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
+
+export const getNamespacedAccountInfo = (
+  role?: AuthContextRole | null,
+  expectedPubkeyHex?: string | null,
+): Record<string, unknown> => {
   const activeRole = role ?? getActiveAuthContext();
 
   if (activeRole) {
-    const namespaced = localStorage.getItem(getAccountInfoKey(activeRole));
+    const namespaced = parseStoredAccountInfo(localStorage.getItem(getAccountInfoKey(activeRole)));
     if (namespaced) {
-      try {
-        return JSON.parse(namespaced);
-      } catch {
-        return {};
+      return namespaced;
+    }
+  }
+
+  // Fresh tabs can resolve the JWT npub before sessionStorage records a role; check every
+  // namespaced slot for that exact pubkey before falling back to the shared legacy key.
+  if (expectedPubkeyHex) {
+    for (const key of Object.values(ACCOUNT_INFO_KEYS)) {
+      const candidate = parseStoredAccountInfo(localStorage.getItem(key));
+      if (candidate?.pubkey === expectedPubkeyHex) {
+        return candidate;
       }
     }
   }
 
-  const legacy = localStorage.getItem("accountInfo");
+  const legacy = parseStoredAccountInfo(localStorage.getItem("accountInfo"));
   if (!legacy) return {};
-  try {
-    return JSON.parse(legacy);
-  } catch {
+  if (expectedPubkeyHex && typeof legacy.pubkey === "string" && legacy.pubkey !== expectedPubkeyHex) {
     return {};
   }
+  return legacy;
 };
 
 export const clearNamespacedAccountInfo = (role: AuthContextRole) => {
+  const clearing = parseStoredAccountInfo(localStorage.getItem(getAccountInfoKey(role)));
   localStorage.removeItem(getAccountInfoKey(role));
+  if (typeof clearing?.pubkey === "string") {
+    const legacy = parseStoredAccountInfo(localStorage.getItem("accountInfo"));
+    if (legacy?.pubkey === clearing.pubkey) {
+      localStorage.removeItem("accountInfo");
+    }
+  }
   // The cached geolocation fix is not account info, so nothing else would remove it — but it
   // is the viewer's own location, and leaving it readable to whoever signs in next on a
   // shared browser is exactly the leak this clears.

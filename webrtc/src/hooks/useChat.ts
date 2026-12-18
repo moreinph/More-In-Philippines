@@ -13,6 +13,7 @@ import { markChatOpen } from "../components/Chat/openChats";
 import { chatMayRunHere, useChatOwnership } from "../components/Chat/chatOwnership";
 import { useChatOwnerGate } from "../components/Chat/useChatOwnerGate";
 import { SIGNER_REFUSED, hasChatKey, subscribeChatSignerPaused } from "../components/Utils/chatSignerAccount";
+import { serverNowMs } from "../components/Utils/serverClock";
 
 /** `elsewhere`: another tab of this account runs chat (MLS only); nothing connects here. */
 export type ChatStatus = "idle" | "connecting" | "open" | "closed" | "unavailable" | "elsewhere";
@@ -632,7 +633,8 @@ export function useChat(
 			conversation_id: -1,
 			sender_user_id: OPTIMISTIC_SENDER_ID,
 			body: text,
-			created_at: new Date().toISOString(),
+			// Server time: the peer sees this stamp, so a wrong device clock must not move it.
+			created_at: new Date(serverNowMs()).toISOString(),
 			status: "sending",
 			clientId,
 			...(attachments?.length ? { attachments } : {}),

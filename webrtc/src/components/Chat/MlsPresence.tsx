@@ -28,6 +28,7 @@ import { getCachedPeerInvite, putCachedPeerInvite, putLeftOut } from "../Utils/m
 import type { ChatMessage } from "../Utils/chatSocket";
 import { chatMayRunHere } from "./chatOwnership";
 import { useChatOwnerGate } from "./useChatOwnerGate";
+import { serverNowS } from "../Utils/serverClock";
 
 const log = (...args: unknown[]) => console.debug("[mls-presence]", ...args);
 
@@ -257,7 +258,7 @@ export default function MlsPresence() {
         // that can answer it is usually not open yet: it reads this when it opens.
         onInvitationForOtherDevice: ({ from, createdAt }) => {
           if (!CHAT_MULTI_DEVICE || cancelled) return;
-          void putLeftOut(ownNpub, from, createdAt ?? Math.floor(Date.now() / 1000)).then((record) => {
+          void putLeftOut(ownNpub, from, createdAt ?? serverNowS()).then((record) => {
             if (record && !record.answered && catchUp && !cancelled) {
               catchUp.enqueue(nip19.npubEncode(from), { urgent: true });
             }
@@ -283,7 +284,7 @@ export default function MlsPresence() {
             // and catch the conversation up now, so it moves there and re-sends anything stuck
             // without this chat being open.
             if (catchUp && peerHex && !cancelled) {
-              const newer = await rememberInvite(peerHex, mlsGroupId, welcomeCreatedAt ?? Math.floor(Date.now() / 1000));
+              const newer = await rememberInvite(peerHex, mlsGroupId, welcomeCreatedAt ?? serverNowS());
               if (newer && !cancelled) {
                 console.warn(`[mls] catch-up: new invitation into ${mlsGroupId}; catching that conversation up`);
                 catchUp.enqueue(nip19.npubEncode(peerHex), { urgent: true });

@@ -54,7 +54,7 @@ import { consumeSnapshot } from "./Utils/SessionRecovery";
 import { showAlert } from "./Utils/AlertContext";
 import { fetchMetadata, convertToHex } from "./Utils/NostrUtilsGlobal";
 import api from "./Utils/apiClient";
-import { getNamespacedAccountInfo } from "./Utils/AuthContext";
+import { getNamespacedAccountInfo, normalizeWireRole } from "./Utils/AuthContext";
 import { readStoredUserName, writeStoredUserName, clearStoredUserName, placeholderNameFor } from "./Utils/SessionUserName";
 import { lobbyCopy, type PaidLobbyState } from "./Video/lobbyCopy";
 // Owns the room shell's layout stylesheet. Chat.tsx used to import this, but it no
@@ -427,13 +427,33 @@ function SessionPage() {
   // reload wipes the in-memory access token, nothing ever 401s to trigger the
   // silent refresh that re-derives `npub` (AuthStates.tsx) — leaving the chat
   // encryption badge stuck on "Unavailable" for the rest of the session.
+  // Track whether this page is still mounted as admin across mid-flight npub updates:
+  // the 401 refresh inside verify_bearer sets npub before the promise resolves, so a
+  // cleanup tied to [npub] would cancel the .then() before setAuthContext("lawyer") runs.
+  const isAdminRouteRef = useRef(role === "admin");
   useEffect(() => {
-    if (role !== "admin" || npub || hasVerifiedAdminAuth.current) return;
+    isAdminRouteRef.current = role === "admin";
+    return () => {
+      isAdminRouteRef.current = false;
+    };
+  }, [role]);
+
+  useEffect(() => {
+    if (role !== "admin" || (npub && authContext) || hasVerifiedAdminAuth.current) return;
     hasVerifiedAdminAuth.current = true;
-    api.get("/api/verify_bearer", { headers: { "X-Auth-Context": "lawyer" } }).catch(() => {
-      // Non-fatal: video/chat continue without npub; the badge just stays "Unavailable".
-    });
-  }, [role, npub]);
+    api
+      .get("/api/verify_bearer", { headers: { "X-Auth-Context": "lawyer" } })
+      .then((resp) => {
+        if (!isAdminRouteRef.current) return;
+        const verifiedRole = resp?.data?.role ? normalizeWireRole(resp.data.role) : null;
+        if (verifiedRole === "lawyer" && !useTokenState.getState().authContext) {
+          setAuthContext("lawyer");
+        }
+      })
+      .catch(() => {
+        // Non-fatal: video/chat continue without npub; the badge just stays "Unavailable".
+      });
+  }, [role, npub, authContext, setAuthContext]);
 
   /**
    * Fetch the session epoch before anything opens a Yjs document.

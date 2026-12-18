@@ -6,7 +6,8 @@
 import React, { useEffect, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import api from "../Utils/apiClient";
-import { normalizeWireRole } from "../Utils/AuthContext";
+import { type AuthContextRole, getActiveAuthContext, normalizeWireRole } from "../Utils/AuthContext";
+import { useTokenState } from "../States/AuthStates";
 import { sanitizeRedirect } from "../Auth/loginPolicy";
 
 interface GuestOnlyRouteProps {
@@ -36,7 +37,14 @@ const GuestOnlyRoute: React.FC<GuestOnlyRouteProps> = ({
     api
       .get(`/api/verify_bearer`)
       .then((resp) => {
-        setRole(resp?.data?.role ? normalizeWireRole(resp.data.role) : null);
+        const normalized = resp?.data?.role ? normalizeWireRole(resp.data.role) : null;
+        if (
+          (normalized === "client" || normalized === "lawyer" || normalized === "super_admin" || normalized === "paralegal") &&
+          !getActiveAuthContext()
+        ) {
+          useTokenState.getState().setAuthContext(normalized as AuthContextRole);
+        }
+        setRole(normalized);
         setApprovalStatus(resp?.data?.approval_status ?? null);
         setIsGuest(false);
       })

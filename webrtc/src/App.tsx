@@ -4,6 +4,8 @@ import { Box, Button, Chip, Container, InputAdornment, TextField, Typography, us
 import SearchIcon from '@mui/icons-material/Search';
 import FilterListIcon from '@mui/icons-material/FilterList';
 import api from './components/Utils/apiClient';
+import { getActiveAuthContext, normalizeWireRole } from './components/Utils/AuthContext';
+import { useTokenState } from './components/States/AuthStates';
 import LawyerShowcase from './components/Client/Lawyers/LawyerShowcase';
 import PublicNav from './components/Misc/PublicNav';
 import PublicFooter from './components/Landing/PublicFooter';
@@ -39,7 +41,10 @@ function App() {
     const checkSession = async () => {
       try {
         const resp = await api.get('/api/verify_bearer');
-        const role = resp?.data?.role;
+        const role = resp?.data?.role ? normalizeWireRole(resp.data.role) : null;
+        if ((role === 'lawyer' || role === 'client' || role === 'super_admin' || role === 'paralegal') && !getActiveAuthContext()) {
+          useTokenState.getState().setAuthContext(role);
+        }
         // `replace`: a signed-in user only passes through this page. Pushed,
         // it stays one step back, and stepping back onto it redirects forward
         // again, so back could never leave the portal. Inside MoreInLaw - Offline

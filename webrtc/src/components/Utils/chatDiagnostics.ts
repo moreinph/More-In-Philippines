@@ -252,7 +252,7 @@ export function recordChatStaleInvite(peerPubkeyHex: string, ageS: number): void
   }
 }
 
-export type ChatSignerState = "ok" | "refused" | "missing" | "-";
+export type ChatSignerState = "ok" | "refused" | "missing" | "mismatch" | "-";
 export type ChatRelaysState = "ok" | "degraded" | "-";
 export interface ChatRoomState {
   signer: ChatSignerState;

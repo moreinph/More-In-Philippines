@@ -8,14 +8,17 @@ jest.mock("../../components/Utils/chatSignerAccount", () => ({
 }));
 
 import { fireEvent, render, screen } from "@testing-library/react";
+import { generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import { ChatSignerNotice } from "../../components/Chat/ChatSignerNotice";
 import { resumeChatSigner } from "../../components/Utils/chatSignerAccount";
+import { useTokenState } from "../../components/States/AuthStates";
 
 const EXT_HEX = "e".repeat(64);
 
 beforeEach(() => {
 	jest.clearAllMocks();
 	mockAccountInfo = { signerType: "nsec", nsec: "nsec1xxx" };
+	useTokenState.setState({ accessToken: null, npub: null, authContext: null });
 	localStorage.clear();
 });
 
@@ -72,6 +75,25 @@ test("the tip opens an explanation of every pop-up and what to click", () => {
 	}
 	expect(dialog).toHaveTextContent("authorize kind 30443 forever");
 	expect(dialog).toHaveTextContent("Your key stays in the extension");
+});
+
+test("shows the account mismatch notice in Messages when unavailable without an error code and stored key is for another account", () => {
+	const lawyerHex = getPublicKey(generateSecretKey());
+	const clientSk = generateSecretKey();
+	useTokenState.setState({ npub: nip19.npubEncode(lawyerHex), authContext: "lawyer" });
+	mockAccountInfo = { signerType: "nsec", pubkey: getPublicKey(clientSk), nsec: nip19.nsecEncode(clientSk) };
+
+	render(<ChatSignerNotice status="unavailable" error={null} />);
+	expect(screen.getByText(/saved chat key doesn't match the account signed in here/i)).toBeInTheDocument();
+});
+
+test("does not show the extension tip when legacy accountInfo is a nip-07 entry for a different account", () => {
+	const lawyerHex = getPublicKey(generateSecretKey());
+	useTokenState.setState({ npub: nip19.npubEncode(lawyerHex), authContext: "lawyer" });
+	mockAccountInfo = { signerType: "nip-07", pubkey: EXT_HEX };
+
+	const { container } = render(<ChatSignerNotice status="connecting" error={null} />);
+	expect(container).toBeEmptyDOMElement();
 });
 
 test("the permission notice offers the same explanation", () => {

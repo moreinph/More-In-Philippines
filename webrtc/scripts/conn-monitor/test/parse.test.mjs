@@ -167,6 +167,9 @@ test('chat_line_without_level_falls_back_to_the_server_warn_rule', () => {
   assert.equal(parseLine(strip(F.CHAT_A_OPEN)).warn, false);
   assert.equal(parseLine(strip(F.CHAT_A_HEAD_ONLY)).warn, true, 'a slow clock warns');
   assert.equal(parseLine(strip(F.CHAT_B_STUCK)).warn, true);
+  const mismatch = parseLine(strip(F.CHAT_A_OPEN).replace('signer=ok', 'signer=mismatch'));
+  assert.equal(mismatch.signer, 'mismatch');
+  assert.equal(mismatch.warn, true, 'a mismatched signer warns');
 });
 
 test('chat_clock_dash_is_unknown', () => {

@@ -31,7 +31,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   const location = useLocation();
   const [isAuth, setIsAuth] = useState<boolean | null>(null);
   const [forbidden, setForbidden] = useState(false);
-  const { setAccessToken, setNpub } = useTokenState((state) => state);
+  const { setAccessToken, setNpub, setAuthContext } = useTokenState((state) => state);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,6 +59,11 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
           setIsAuth(false);
           return;
         }
+        // Fresh tabs restore the session from the role cookie without going through login,
+        // so record the verified role here or chat falls back to the shared legacy key.
+        if (role && !getActiveAuthContext()) {
+          setAuthContext(role);
+        }
         setIsAuth(true);
       } catch {
         if (cancelled) return;
@@ -70,6 +75,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
           if (result) {
             setAccessToken(result.token);
             setNpub(result.npub);
+            setAuthContext(activeContext);
             // Silent re-auth mints a fresh token without going through `setAuthContext`, so
             // the tab-permission store's subscription (which only fires on authContext/
             // accessToken-cleared transitions) never sees this. Invalidate explicitly so a
@@ -90,7 +96,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
 
     verify();
     return () => { cancelled = true; };
-  }, [allowedRoles, requireApproved, setAccessToken, setNpub]);
+  }, [allowedRoles, requireApproved, setAccessToken, setNpub, setAuthContext]);
 
   if (isAuth === null) {
     return null;

@@ -63,6 +63,7 @@ import BookingBanner from "./BookingBanner";
 import { ClientStartCard, MyClientsSection, type NamedClient } from "./MyClients";
 import { useBookingRevision } from "../../Utils/realtime/useLiveRevision";
 import { usePageTitle } from "../../Chat/unreadTitle";
+import { serverNowMs } from "../../Utils/serverClock";
 
 /** Background poll cadence so unread counts / new conversations stay fresh. */
 const CONVERSATIONS_POLL_MS = 15_000;
@@ -500,7 +501,7 @@ export default function LawyerMessages() {
     setMobileView("thread");
 
     const ownNpub = useTokenState.getState().npub;
-    if (ownNpub) markPeerReadAt(ownNpub, conv.peerNpub, new Date().toISOString());
+    if (ownNpub) markPeerReadAt(ownNpub, conv.peerNpub, new Date(serverNowMs()).toISOString());
 
     // Clear unread locally and persist on the server.
     setConversations((prev) => {

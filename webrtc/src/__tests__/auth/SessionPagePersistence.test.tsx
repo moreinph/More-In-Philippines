@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import SessionPage from "../../components/SessionPage";
+import { useTokenState } from "../../components/States/AuthStates";
 
 const mockJoinRoom = jest.fn();
 const mockLeaveRoom = jest.fn((_roomId: string, onSuccess: () => void) => {
@@ -65,11 +66,12 @@ jest.mock("../../components/Utils/RoomUtils", () => ({
   fetchRoomSession: () => Promise.resolve({ count: 1, sessionEpoch: 1 }),
 }));
 
+const mockApiGet = jest.fn<Promise<{ data: Record<string, unknown> }>, unknown[]>(() => Promise.resolve({ data: {} }));
 // Non-admin entry verifies the session before rendering; without this the page
 // resolves to "unauthenticated" and renders nothing at all.
 jest.mock("../../components/Utils/apiClient", () => ({
   __esModule: true,
-  default: { get: () => Promise.resolve({ data: {} }), post: () => Promise.resolve({ data: {} }) },
+  default: { get: (...args: unknown[]) => mockApiGet(...args), post: () => Promise.resolve({ data: {} }) },
   extractApiError: () => "error",
   // The docs panel holds a Yjs connection for the whole session, and that provider's
   // close handler reaches for this. Omitting it made a socket close throw.
@@ -99,7 +101,10 @@ describe("SessionPage participant name persistence", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockApiGet.mockResolvedValue({ data: {} });
     sessionStorage.clear();
+    useTokenState.setState({ accessToken: null, npub: null, authContext: null });
+    window.history.pushState({}, "", `/session/${roomId}?role=participant`);
   });
 
   it("restores saved participant name after refresh and auto-joins room", async () => {
@@ -128,5 +133,28 @@ describe("SessionPage participant name persistence", () => {
     await user.click(await screen.findByRole("button", { name: "Leave Call" }));
 
     expect(sessionStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it("restores authContext to lawyer when an admin opens the room in a fresh tab", async () => {
+    window.history.pushState({}, "", `/session/${roomId}?role=admin`);
+    // Simulate apiClient's 401 refresh setting npub mid-flight before verify_bearer resolves.
+    mockApiGet.mockImplementation(async () => {
+      useTokenState.setState({ npub: "npub1q4eg9xkd2mck5wkk90dhwrmw0pqxd503rtqhdak4z9ejjr74sgnsksx0f9" });
+      await Promise.resolve();
+      return { data: { role: "lawyer" } };
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/session/${roomId}?role=admin`]}>
+        <Routes>
+          <Route path="/session/:room" element={<SessionPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(sessionStorage.getItem("auth.activeContext")).toBe("lawyer");
+    });
+    expect(useTokenState.getState().authContext).toBe("lawyer");
   });
 });

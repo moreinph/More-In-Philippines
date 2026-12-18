@@ -202,6 +202,15 @@ async fn health(
     Ok(actix_web::HttpResponse::Ok().body("ok"))
 }
 
+/// The server's clock in Unix milliseconds. Chat measures a device's clock against it and runs
+/// on the corrected time, because a device clock minutes off made every chat invite look stale to
+/// the other side. `no-store`: a cached answer carries an old time and gives a wrong offset.
+async fn server_time() -> actix_web::HttpResponse {
+    actix_web::HttpResponse::Ok()
+        .insert_header((actix_web::http::header::CACHE_CONTROL, "no-store"))
+        .json(serde_json::json!({ "now_ms": chrono::Utc::now().timestamp_millis() }))
+}
+
 /// The release label this server was deployed as (`git describe`, e.g. `v0.9.0`, or
 /// `v0.9.0-3-gabc1234` three commits after it), set per deploy by `scripts/deploy-roll.sh`.
 /// "unknown" when unset or empty, which is every non-CD run, local dev included.
@@ -636,6 +645,7 @@ async fn main() -> std::io::Result<()> {
             )
             // Health Check
             .route("/health", web::get().to(health))
+            .route("/time", web::get().to(server_time))
             // WebSockets
             .route("/ws/dm/{peer_npub}", web::get().to(ws_dm)) // Encrypted 1:1 chat
             .route("/ws/{room_id}", web::get().to(ws_index)) // VideoConference
@@ -1918,5 +1928,33 @@ mod route_scope_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod server_time_tests {
+    use super::server_time;
+    use actix_web::{test, web, App};
+
+    #[actix_web::test]
+    async fn server_time_returns_now_ms_and_is_not_cached() {
+        let app = test::init_service(App::new().route("/time", web::get().to(server_time))).await;
+        let before = chrono::Utc::now().timestamp_millis();
+
+        let res =
+            test::call_service(&app, test::TestRequest::get().uri("/time").to_request()).await;
+
+        assert!(res.status().is_success());
+        let cache = res
+            .headers()
+            .get("cache-control")
+            .map(|v| v.to_str().unwrap().to_owned());
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        let body: serde_json::Value = test::read_body_json(res).await;
+        let now_ms = body["now_ms"].as_i64().expect("now_ms is a number");
+        assert!(
+            (now_ms - before).abs() < 5_000,
+            "now_ms {now_ms} far from {before}"
+        );
     }
 }
